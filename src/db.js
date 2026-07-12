@@ -4,7 +4,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const dir = path.dirname(fileURLToPath(import.meta.url));
-export const db = new DatabaseSync(path.join(dir, '..', 'data.sqlite'));
+// DB_PATH lets deployments point the database at a mounted volume (see docker-compose.yml)
+const dbPath = process.env.DB_PATH ? path.resolve(process.env.DB_PATH) : path.join(dir, '..', 'data.sqlite');
+export const db = new DatabaseSync(dbPath);
 
 db.exec(`
   CREATE TABLE IF NOT EXISTS teams (

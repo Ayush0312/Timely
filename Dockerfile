@@ -1,17 +1,24 @@
 FROM node:22-alpine
 
-# Set the working directory
+ENV NODE_ENV=production
 WORKDIR /app
 
-# Copy package files and install dependencies
+# Install production dependencies only
 COPY package*.json ./
-RUN npm ci --only=production
+RUN npm ci --omit=dev && npm cache clean --force
 
-# Copy source code
-COPY . .
+# Copy only what the app needs at runtime
+COPY src ./src
+COPY public ./public
 
-# Expose the port the app runs on
+# Writable directory for the SQLite database (mounted as a volume), then drop root
+RUN mkdir -p /app/data && chown -R node:node /app/data
+USER node
+
+ENV DB_PATH=/app/data/data.sqlite
 EXPOSE 3000
 
-# Start the application
-CMD ["npm", "start"]
+HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \
+  CMD wget -qO- http://127.0.0.1:3000/health || exit 1
+
+CMD ["node", "src/server.js"]

@@ -1,12 +1,22 @@
-version: '3.8'
-
 services:
   timetracker:
     build: .
     ports:
       - "3000:3000"
+    environment:
+      NODE_ENV: production
+      # Database lives on the named volume below — survives rebuilds and restarts
+      DB_PATH: /app/data/data.sqlite
+      # Set in a .env file next to this compose file (see .env.example).
+      # If unset, the app generates a random secret per boot and all sessions reset on restart.
+      SESSION_SECRET: ${SESSION_SECRET:-}
+      # Uncomment when running behind a TLS-terminating reverse proxy:
+      # TRUST_PROXY: "1"
     volumes:
       - timetracker-data:/app/data
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
 
 volumes:
   timetracker-data:

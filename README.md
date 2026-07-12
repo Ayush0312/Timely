@@ -45,13 +45,22 @@ node seed.js
 
 ⚠️ This **replaces** any existing data. Don't run it against a database you care about.
 
-## Docker
+## Docker (production)
 
 ```bash
-docker compose up --build
+cp .env.example .env
+# generate a session secret: openssl rand -hex 32  → paste into .env
+docker compose up --build -d
 ```
 
-This builds the image and persists the SQLite database in a named volume, exposed on port 3000.
+The container runs as a non-root user with a health check, and the SQLite database lives on a named volume (`DB_PATH=/app/data/data.sqlite`) so data survives rebuilds and restarts.
+
+Production notes:
+
+- **`SESSION_SECRET`** — set it in `.env`; without it a random secret is generated per boot and all sessions reset on restart.
+- **Reverse proxy / HTTPS** — run behind nginx/Caddy for TLS and set `TRUST_PROXY=1` so secure cookies work.
+- **Default login** — change the seeded `admin` password immediately.
+- Login is rate-limited (20 attempts / 10 min per IP), sessions are stored in SQLite (not in memory), and standard security headers (CSP, nosniff, frame-ancestors, referrer-policy) are set on every response.
 
 ## Project structure
 

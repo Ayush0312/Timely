@@ -2,6 +2,7 @@ import express from 'express';
 import session from 'express-session';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { randomBytes } from 'node:crypto';
 import { db, hashPassword, verifyPassword, teamsOfUser, memberIdsOfTeam, setUserTeams, getBrand, setSetting, logAudit, searchAudit, countAudit, auditActions, addFeedback, allFeedback, feedbackCount, getRoleFeatures, setRoleFeatures, FEATURES, FEATURE_ROLES, designations, getDesignationRole, syncRoleFromDesignation, getDesignation } from './db.js';
 import { requireAuth, requireRole, requireFeature, visibleUserIds, assignableRoles, ROLE_LABEL } from './auth.js';
 import {
@@ -17,12 +18,75 @@ import {
 
 const dir = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
+app.disable('x-powered-by');
+// set TRUST_PROXY=1 when running behind a TLS-terminating reverse proxy (nginx, Caddy, ...)
+if (process.env.TRUST_PROXY) app.set('trust proxy', Number(process.env.TRUST_PROXY) || 1);
+
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'same-origin');
+  res.setHeader('Content-Security-Policy',
+    "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; " +
+    "img-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'");
+  next();
+});
+
 app.use(express.urlencoded({ extended: false, limit: '2mb' }));
 app.use(express.static(path.join(dir, '..', 'public')));
+
+// SQLite-backed session store: survives restarts, no MemoryStore leak
+class SqliteSessionStore extends session.Store {
+  constructor() {
+    super();
+    db.exec('CREATE TABLE IF NOT EXISTS sessions (sid TEXT PRIMARY KEY, expire INTEGER NOT NULL, sess TEXT NOT NULL)');
+    setInterval(() => { try { db.prepare('DELETE FROM sessions WHERE expire < ?').run(Date.now()); } catch { /* best effort */ } },
+      15 * 60 * 1000).unref();
+  }
+  get(sid, cb) {
+    try {
+      const row = db.prepare('SELECT sess, expire FROM sessions WHERE sid = ?').get(sid);
+      if (!row || row.expire < Date.now()) return cb(null, null);
+      cb(null, JSON.parse(row.sess));
+    } catch (e) { cb(e); }
+  }
+  set(sid, sess, cb) {
+    try {
+      const expire = Date.now() + (sess.cookie?.maxAge ?? 7 * 24 * 60 * 60 * 1000);
+      db.prepare('INSERT INTO sessions (sid, expire, sess) VALUES (?,?,?) ON CONFLICT(sid) DO UPDATE SET expire = excluded.expire, sess = excluded.sess')
+        .run(sid, expire, JSON.stringify(sess));
+      cb?.(null);
+    } catch (e) { cb?.(e); }
+  }
+  destroy(sid, cb) {
+    try { db.prepare('DELETE FROM sessions WHERE sid = ?').run(sid); cb?.(null); } catch (e) { cb?.(e); }
+  }
+  touch(sid, sess, cb) { this.set(sid, sess, cb); }
+}
+
+const sessionSecret = process.env.SESSION_SECRET || (() => {
+  console.warn('WARNING: SESSION_SECRET is not set — using a random secret for this run only (all sessions reset on restart). Set SESSION_SECRET in production.');
+  return randomBytes(32).toString('hex');
+})();
 app.use(session({
-  secret: process.env.SESSION_SECRET || 'dev-secret-change-me',
-  resave: false, saveUninitialized: false, cookie: { maxAge: 1000 * 60 * 60 * 24 * 7 },
+  secret: sessionSecret,
+  store: new SqliteSessionStore(),
+  resave: false, saveUninitialized: false,
+  cookie: { maxAge: 1000 * 60 * 60 * 24 * 7, httpOnly: true, sameSite: 'lax', secure: 'auto' },
 }));
+
+// brute-force protection: max 20 login attempts per IP per 10 minutes
+const loginAttempts = new Map();
+function loginLimiter(req, res, next) {
+  const now = Date.now();
+  let rec = loginAttempts.get(req.ip);
+  if (!rec || rec.reset < now) { rec = { count: 0, reset: now + 10 * 60 * 1000 }; loginAttempts.set(req.ip, rec); }
+  if (rec.count >= 20) return res.status(429).send(loginPage({ error: 'Too many attempts — try again in a few minutes.' }));
+  rec.count++;
+  next();
+}
+setInterval(() => { const now = Date.now(); for (const [k, v] of loginAttempts) if (v.reset < now) loginAttempts.delete(k); },
+  10 * 60 * 1000).unref();
 
 const MONTHS_S = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 function greeting(name) {
@@ -47,15 +111,20 @@ function navContext(view, data) {
   return { repY, repM, weekOptions, selectedWeek, curYear: now.getFullYear(), curMonth: now.getMonth() + 1, monthsShort: MONTHS_S };
 }
 
+app.get('/health', (req, res) => res.status(200).json({ status: 'ok' }));
+
 /* ---- auth ---- */
 app.get('/login', (req, res) => req.session.userId ? res.redirect('/dashboard') : res.send(loginPage({})));
-app.post('/login', (req, res) => {
+app.post('/login', loginLimiter, (req, res) => {
   const u = db.prepare('SELECT * FROM users WHERE username = ?').get(req.body.username);
   if (!u || !verifyPassword(req.body.password, u.password_hash, u.password_salt))
     return res.status(401).send(loginPage({ error: 'Invalid username or password.' }));
-  req.session.userId = u.id;
-  logAudit(u.name, 'login', `${ROLE_LABEL[u.role]}`);
-  res.send(loginSuccessPage({ name: u.name })); // animated welcome, then auto-continue to the dashboard
+  req.session.regenerate(err => { // new session id on login — prevents session fixation
+    if (err) return res.status(500).send('Session error.');
+    req.session.userId = u.id;
+    logAudit(u.name, 'login', `${ROLE_LABEL[u.role]}`);
+    res.send(loginSuccessPage({ name: u.name })); // brief welcome, then auto-continue to the dashboard
+  });
 });
 app.post('/logout', (req, res) => req.session.destroy(() => res.redirect('/login')));
 app.get('/', (req, res) => res.redirect('/dashboard'));
