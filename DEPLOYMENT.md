@@ -8,6 +8,8 @@ How to run Timely on a production server with Docker, nginx and HTTPS.
 - **Docker** with the compose plugin ([install docs](https://docs.docker.com/engine/install/))
 - A **domain name** pointing at the server's IP (an `A` record, e.g. `time.example.com`) — required for a real TLS certificate
 
+> **Deploying on an internal company server (not public)?** Steps 1, 2, 4 and 5 are identical — only DNS and the certificate differ. See [Internal (intranet) deployment](#internal-intranet-deployment) below and skip step 3's Let's Encrypt flow.
+
 ## 1. Get the code
 
 ```bash
@@ -71,6 +73,43 @@ Open `https://time.example.com`. HTTP on port 80 redirects to HTTPS automaticall
 1. Sign in with the seeded account: **admin / admin123**
 2. Click your name in the bottom-left sidebar → **Change password**
 3. In **Manage**, create your real teams, designations and users
+
+## Internal (intranet) deployment
+
+Running Timely on a company-internal server that is **not reachable from the internet** uses the exact same compose stack. What changes:
+
+### 1. Network
+
+- Any internal Linux VM with Docker. Ports 80/443 only need to be reachable from the office LAN / VPN.
+- Lock it down explicitly (adjust the subnet to yours):
+
+```bash
+sudo ufw allow OpenSSH
+sudo ufw allow from 10.0.0.0/8 to any port 443 proto tcp
+sudo ufw allow from 10.0.0.0/8 to any port 80 proto tcp
+sudo ufw enable
+```
+
+### 2. Internal DNS
+
+Ask IT to add an internal DNS record, e.g. `timely.corp.local → 10.20.30.40`, and set it as `server_name` in `nginx/nginx.conf`. Without internal DNS, employees can simply use `https://<server-ip>`.
+
+### 3. Certificate (pick one, best first)
+
+- **Company CA** — if IT runs an internal certificate authority (standard in Active Directory shops), request a cert for `timely.corp.local` and place the files in `nginx/certs/` as `fullchain.pem` and `privkey.pem`. Company machines already trust the root → no browser warnings. This is the right choice for a real internal rollout.
+- **mkcert** — creates a small local CA you can distribute: `mkcert timely.corp.local 10.20.30.40`, rename the two output files into `nginx/certs/`, and install `mkcert -install`'s root CA on employee machines.
+- **Self-signed (quickest)** — include your internal hostname/IP so the cert matches the URL:
+
+  ```bash
+  ./nginx/gen-selfsigned.sh timely.corp.local 10.20.30.40
+  ```
+
+  Browsers show a warning until users accept it once (or IT distributes the cert to trust stores).
+- **Let's Encrypt without exposure** — only if you own a real domain (e.g. `timely.internal.company.com`): the DNS-01 challenge (`certbot certonly --preferred-challenges dns ...`) issues publicly-trusted certs without the server ever being reachable from the internet.
+
+### 4. Everything else is identical
+
+`.env` secret, `docker compose up --build -d`, changing the admin password, updates, backups and monitoring all work exactly as described in the rest of this guide. There is no telemetry and no outbound traffic — the app is fully self-contained, so it runs fine on a network with no internet access at all (build the image somewhere with access, or `docker save`/`docker load` it across).
 
 ## Day-2 operations
 
