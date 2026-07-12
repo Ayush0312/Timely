@@ -68,7 +68,9 @@ h1, h3 { margin: 0; }
 .nav-item .ic { transition: transform .14s; }
 .nav-item:hover .ic { transform: scale(1.08); }
 .side-foot { display: flex; flex-direction: column; gap: 10px; padding: 12px 4px 4px; border-top: 1px solid var(--border); }
-.side-foot-user { display: flex; align-items: center; gap: 10px; padding: 0 4px; }
+.side-foot-user { display: flex; align-items: center; gap: 10px; padding: 4px; text-decoration: none; color: inherit;
+  border-radius: 10px; transition: background .14s; }
+.side-foot-user:hover { background: var(--track); }
 .avatar { width: 34px; height: 34px; border-radius: 50%; flex: none; display: grid; place-items: center;
   font-size: 12px; font-weight: 700; color: #fff; background: linear-gradient(135deg, var(--accent), var(--accent-2)); }
 .avatar.sm { width: 26px; height: 26px; font-size: 10px; }

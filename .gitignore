@@ -3,3 +3,4 @@ data.sqlite
 npm-debug.log*
 .DS_Store
 .env
+nginx/certs/*.pem

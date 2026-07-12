@@ -45,22 +45,30 @@ node seed.js
 
 ⚠️ This **replaces** any existing data. Don't run it against a database you care about.
 
-## Docker (production)
+## Docker (production, with HTTPS)
+
+The compose stack runs the app behind an **nginx TLS reverse proxy** — the app itself is not exposed to the host; only nginx listens on ports 80/443.
 
 ```bash
 cp .env.example .env
 # generate a session secret: openssl rand -hex 32  → paste into .env
+./nginx/gen-selfsigned.sh        # test certificate; replace with real certs for production
 docker compose up --build -d
 ```
 
-The container runs as a non-root user with a health check, and the SQLite database lives on a named volume (`DB_PATH=/app/data/data.sqlite`) so data survives rebuilds and restarts.
+Then open **https://localhost** (HTTP on port 80 redirects to HTTPS).
 
-Production notes:
+For production, replace `nginx/certs/fullchain.pem` and `nginx/certs/privkey.pem` with real certificates (e.g. Let's Encrypt) and set your domain as `server_name` in `nginx/nginx.conf`.
 
+What the stack gives you:
+
+- **TLS 1.2/1.3 only**, modern ciphers, HSTS, HTTP→HTTPS redirect, hidden server version.
+- **nginx rate limit** on `/login` (30 req/min per IP) in front of the app's own limiter (20 attempts / 10 min per IP).
+- App container runs as a **non-root user** with a health check and `no-new-privileges`; the SQLite database lives on a named volume (`DB_PATH=/app/data/data.sqlite`) so data survives rebuilds.
+- `TRUST_PROXY=1` is set so session cookies carry the `Secure` flag behind TLS.
 - **`SESSION_SECRET`** — set it in `.env`; without it a random secret is generated per boot and all sessions reset on restart.
-- **Reverse proxy / HTTPS** — run behind nginx/Caddy for TLS and set `TRUST_PROXY=1` so secure cookies work.
-- **Default login** — change the seeded `admin` password immediately.
-- Login is rate-limited (20 attempts / 10 min per IP), sessions are stored in SQLite (not in memory), and standard security headers (CSP, nosniff, frame-ancestors, referrer-policy) are set on every response.
+- Sessions are stored in SQLite (not in memory), session IDs rotate on login, and security headers (CSP, nosniff, frame-ancestors, referrer-policy) are set on every response.
+- **Default login** — change the seeded `admin` password immediately (sidebar → your name → *Change password*). Admins can reset any user's password from **Manage**.
 
 ## Project structure
 

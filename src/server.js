@@ -13,7 +13,7 @@ import {
 } from './stats.js';
 import {
   shell, loginPage, loginSuccessPage, dashboardBody, insightsBody, userDetailBody,
-  teamBody, organizationBody, exportBody, adminBody, logsBody, usersBody, feedbackBody,
+  teamBody, organizationBody, exportBody, adminBody, logsBody, usersBody, feedbackBody, accountBody,
 } from './views.js';
 
 const dir = path.dirname(fileURLToPath(import.meta.url));
@@ -197,7 +197,12 @@ app.get('/user/:id', (req, res) => {
   const desig = target.designation_id ? getDesignation(target.designation_id) : null;
   if (desig) target.designation_name = desig.name;
   const period = ['day', 'week', 'month', 'year', 'all'].includes(req.query.period) ? req.query.period : 'month';
-  const backHref = req.headers.referer && /\/(team|organization|admin)/.test(req.headers.referer) ? req.headers.referer : '/team';
+  // keep only the path of the referer — never echo a full (possibly off-site) URL back into the page
+  let backHref = '/team';
+  try {
+    const ref = new URL(req.headers.referer || '', 'http://internal');
+    if (/^\/(team|organization|admin|users)/.test(ref.pathname)) backHref = ref.pathname + ref.search;
+  } catch { /* keep default */ }
   res.send(shell({
     user: req.user, active: '', title: target.name, subtitle: 'Employee detail',
     body: userDetailBody({
@@ -356,6 +361,39 @@ app.post('/admin/permissions', requireRole('super_admin'), requireFeature('admin
   res.redirect('/admin');
 });
 
+/* ---- account: self-service password change ---- */
+app.get('/account', (req, res) => {
+  res.send(shell({ user: req.user, active: '', title: 'Account', subtitle: `@${req.user.username}`,
+    body: accountBody({ user: req.user, changed: req.query.changed === '1', error: req.query.error || null }) }));
+});
+app.post('/account/password', (req, res) => {
+  const { current_password, new_password, confirm_password } = req.body;
+  if (!verifyPassword(current_password || '', req.user.password_hash, req.user.password_salt))
+    return res.redirect('/account?error=' + encodeURIComponent('Current password is incorrect.'));
+  if (!new_password || String(new_password).length < 8)
+    return res.redirect('/account?error=' + encodeURIComponent('New password must be at least 8 characters.'));
+  if (new_password !== confirm_password)
+    return res.redirect('/account?error=' + encodeURIComponent('New passwords do not match.'));
+  const { hash, salt } = hashPassword(new_password);
+  db.prepare('UPDATE users SET password_hash = ?, password_salt = ? WHERE id = ?').run(hash, salt, req.user.id);
+  logAudit(req.user.name, 'password.change', 'changed own password');
+  res.redirect('/account?changed=1');
+});
+
+/* ---- admin: reset another user's password (scoped like delete) ---- */
+app.post('/admin/users/:id/password', requireRole('manager'), requireFeature('admin'), (req, res) => {
+  const id = parseInt(req.params.id, 10);
+  const target = db.prepare('SELECT name, role FROM users WHERE id = ?').get(id);
+  if (!target) return res.redirect('/admin');
+  if (req.user.role === 'manager' && !['employee', 'lead'].includes(target.role)) return res.status(403).send('Forbidden.');
+  const pw = req.body.new_password || '';
+  if (String(pw).length < 8) return res.status(400).send('Password must be at least 8 characters.');
+  const { hash, salt } = hashPassword(pw);
+  db.prepare('UPDATE users SET password_hash = ?, password_salt = ? WHERE id = ?').run(hash, salt, id);
+  logAudit(req.user.name, 'password.reset', target.name);
+  res.redirect('/admin');
+});
+
 /* ---- feedback: everyone can send; super-admin also sees what came in ---- */
 app.get('/feedback', requireFeature('feedback'), (req, res) => {
   const isSuper = req.user.role === 'super_admin';
@@ -415,7 +453,10 @@ app.post('/admin/users', requireRole('manager'), requireFeature('admin'), (req, 
   // Super admin can create another super admin via the checkbox
   const makeSuperAdmin = req.body.make_super_admin === '1' && req.user.role === 'super_admin';
   const role = makeSuperAdmin ? 'super_admin' : getDesignationRole(designationId);
+  // permissions flow downward: a manager may only create employee/lead-tier users
+  if (!assignableRoles(req.user).includes(role)) return res.status(403).send('Cannot assign that access level.');
   if (!name || !username || !password) return res.redirect('/admin');
+  if (String(password).length < 8) return res.status(400).send('Password must be at least 8 characters.');
   if (!designationId && !makeSuperAdmin) return res.redirect('/admin'); // designation required for non-super-admin
   const { hash, salt } = hashPassword(password);
   try {
@@ -429,7 +470,12 @@ app.post('/admin/users', requireRole('manager'), requireFeature('admin'), (req, 
 });
 
 app.post('/admin/users/:id/teams', requireRole('manager'), requireFeature('admin'), (req, res) => {
-  setUserTeams(parseInt(req.params.id, 10), [].concat(req.body.team_ids || []).map(Number).filter(Boolean));
+  const id = parseInt(req.params.id, 10);
+  const target = db.prepare('SELECT role FROM users WHERE id = ?').get(id);
+  if (!target) return res.redirect('/admin');
+  // managers may only manage employee/lead-tier users (same rule as delete)
+  if (req.user.role === 'manager' && !['employee', 'lead'].includes(target.role)) return res.status(403).send('Forbidden.');
+  setUserTeams(id, [].concat(req.body.team_ids || []).map(Number).filter(Boolean));
   res.redirect('/admin');
 });
 
@@ -466,6 +512,11 @@ app.post('/admin/users/:id/designation', requireRole('manager'), requireFeature(
   if (!target) return res.redirect('/admin');
   if (target.role === 'super_admin') return res.redirect('/admin'); // can't change super_admin designation
   if (!designationId) return res.redirect('/admin');
+  // permissions flow downward: a manager can neither touch manager-tier users
+  // nor promote anyone to manager tier via a designation change
+  if (req.user.role === 'manager' &&
+      (!['employee', 'lead'].includes(target.role) || !assignableRoles(req.user).includes(getDesignationRole(designationId))))
+    return res.status(403).send('Forbidden.');
   syncRoleFromDesignation(id, designationId);
   const desig = getDesignation(designationId);
   logAudit(req.user.name, 'user.designation', `${target.name} → ${desig ? desig.name : '?'} (${ROLE_LABEL[getDesignationRole(designationId)]} access)`);

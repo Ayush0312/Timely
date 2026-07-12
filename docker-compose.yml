@@ -1,8 +1,9 @@
 services:
   timetracker:
     build: .
-    ports:
-      - "3000:3000"
+    # Not published to the host — only reachable through nginx on the internal network
+    expose:
+      - "3000"
     environment:
       NODE_ENV: production
       # Database lives on the named volume below — survives rebuilds and restarts
@@ -10,10 +11,24 @@ services:
       # Set in a .env file next to this compose file (see .env.example).
       # If unset, the app generates a random secret per boot and all sessions reset on restart.
       SESSION_SECRET: ${SESSION_SECRET:-}
-      # Uncomment when running behind a TLS-terminating reverse proxy:
-      # TRUST_PROXY: "1"
+      # nginx terminates TLS and forwards X-Forwarded-* headers
+      TRUST_PROXY: "1"
     volumes:
       - timetracker-data:/app/data
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+
+  nginx:
+    image: nginx:1.27-alpine
+    depends_on:
+      - timetracker
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./nginx/certs:/etc/nginx/certs:ro
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true

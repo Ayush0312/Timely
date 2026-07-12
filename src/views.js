@@ -65,10 +65,10 @@ export function shell({ user, active, title, subtitle, body, brand }) {
     <div class="brand">${brandMark}<span>${esc(brand.name)}</span></div>
     <nav class="nav">${items}</nav>
     <div class="side-foot">
-      <div class="side-foot-user">
+      <a class="side-foot-user" href="/account" title="Account settings">
         <div class="avatar">${esc(initials(user.name))}</div>
         <div class="who"><div class="who-name">${esc(user.name)}</div><div class="who-role">${ROLE_LABEL[user.role]}</div></div>
-      </div>
+      </a>
       <div class="side-foot-actions">
         <button class="icon-btn theme-toggle" title="Toggle theme" aria-label="Toggle theme"><span class="ic-stack">${icon('sun', 'ic-sun')}${icon('moon', 'ic-moon')}</span><span class="btn-label">Theme</span></button>
         <form method="post" action="/logout"><button class="icon-btn" title="Log out" aria-label="Log out">${icon('logout')}<span class="btn-label">Log out</span></button></form>
@@ -675,6 +675,30 @@ export function logsBody({ audit, actions, action, q, page, totalPages, total })
   </div>`;
 }
 
+/* ================= account (self-service password change) ================= */
+export function accountBody({ user, changed, error }) {
+  return `
+  ${changed ? `<div class="flash success sent-flash">${icon('check')} Password updated.</div>` : ''}
+  ${error ? `<div class="flash error">${esc(error)}</div>` : ''}
+  <div class="card detail-head">
+    <div class="avatar lg">${esc(initials(user.name))}</div>
+    <div><div class="detail-name">${esc(user.name)}</div>
+      <div class="muted">${ROLE_LABEL[user.role]} · @${esc(user.username)}</div></div>
+  </div>
+  <div class="card" style="max-width:480px">
+    <div class="card-head"><h3>${icon('settings')} Change password</h3></div>
+    <form method="post" action="/account/password" class="stack">
+      <div class="fld"><label>Current password</label>
+        <input type="password" name="current_password" required autocomplete="current-password"></div>
+      <div class="fld"><label>New password</label>
+        <input type="password" name="new_password" minlength="8" required autocomplete="new-password" placeholder="At least 8 characters"></div>
+      <div class="fld"><label>Confirm new password</label>
+        <input type="password" name="confirm_password" minlength="8" required autocomplete="new-password"></div>
+      <button type="submit" class="btn-primary">Update password</button>
+    </form>
+  </div>`;
+}
+
 /* ================= feedback ================= */
 export function feedbackBody({ sent, isSuper, feedback }) {
   const catTag = c => c === 'issue'
@@ -782,7 +806,13 @@ export function adminBody({ users, teams, roles, brand, canBrand, stats, roleFea
             ${teams.length ? teamChecks(u.teamIds) : '<span class="muted">No teams.</span>'}
             <button type="submit" class="btn-primary sm">Save teams</button>
           </form></details></td>
-      <td class="right"><form method="post" action="/admin/users/${u.id}/delete" onsubmit="return confirm('Delete user?')"><button class="link-btn">Delete</button></form></td>
+      <td class="right">
+        <details class="teams-edit"><summary>Reset password</summary>
+          <form method="post" action="/admin/users/${u.id}/password">
+            <input type="password" name="new_password" placeholder="New password (min 8)" minlength="8" required autocomplete="new-password">
+            <button type="submit" class="btn-primary sm" style="margin-top:6px">Set</button>
+          </form></details>
+        <form method="post" action="/admin/users/${u.id}/delete" onsubmit="return confirm('Delete user?')"><button class="link-btn">Delete</button></form></td>
     </tr>`).join('')}</tbody></table></div>`;
 }
 
