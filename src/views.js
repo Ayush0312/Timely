@@ -1,6 +1,6 @@
 import { formatDuration, entryTime } from './stats.js';
 import { ROLE_LABEL } from './auth.js';
-import { getBrand, getRoleFeatures } from './db.js';
+import { getBrand, getRoleFeatures, getDesignation } from './db.js';
 
 export function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -67,7 +67,9 @@ export function shell({ user, active, title, subtitle, body, brand }) {
     <div class="side-foot">
       <a class="side-foot-user" href="/account" title="Account settings">
         <div class="avatar">${esc(initials(user.name))}</div>
-        <div class="who"><div class="who-name">${esc(user.name)}</div><div class="who-role">${ROLE_LABEL[user.role]}</div></div>
+        <div class="who"><div class="who-name">${esc(user.name)}</div>
+          <div class="who-role">${esc(user.role === 'super_admin' ? 'Super Admin'
+            : (user.designation_id && getDesignation(user.designation_id)?.name) || ROLE_LABEL[user.role])}</div></div>
       </a>
       <div class="side-foot-actions">
         <button class="icon-btn theme-toggle" title="Toggle theme" aria-label="Toggle theme"><span class="ic-stack">${icon('sun', 'ic-sun')}${icon('moon', 'ic-moon')}</span><span class="btn-label">Theme</span></button>
@@ -108,20 +110,51 @@ export function shell({ user, active, title, subtitle, body, brand }) {
       document.querySelectorAll('.bar.hot').forEach(b => b.classList.remove('hot'));
     }
   });
-  // duration helper (log-work card)
+  // interactive duration picker (log-work card): steppers + quick-set chips, no typing needed
   const df = document.querySelector('[data-dur-form]');
   if (df) {
-    const inp = df.querySelector('[name=duration]'), out = df.querySelector('[data-dur]');
-    const parse = v => { v = (v || '').trim().toLowerCase(); if (!v) return null;
-      let m = v.match(/^(\\d{1,2}):([0-5]?\\d)$/); if (m) return +m[1] * 60 + +m[2];
-      if (/^\\d+(\\.\\d+)?$/.test(v)) return Math.round(parseFloat(v));
-      let t = 0, ok = false; m = v.match(/(\\d+(?:\\.\\d+)?)\\s*h/); if (m) { t += Math.round(parseFloat(m[1]) * 60); ok = true; }
-      m = v.match(/(\\d+)\\s*m/); if (m) { t += +m[1]; ok = true; } return ok ? t : null; };
-    const fmt = t => { const h = Math.floor(t / 60), m = t % 60; return h ? (m ? h + 'h ' + m + 'm' : h + 'h') : m + 'm'; };
-    const upd = () => { const d = parse(inp.value); out.textContent = d ? '= ' + fmt(d) : ''; };
-    df.querySelectorAll('[data-set]').forEach(b => b.addEventListener('click', ev => { ev.preventDefault(); inp.value = b.dataset.set; upd(); inp.focus(); }));
-    inp.addEventListener('input', upd); upd();
+    const dp = df.querySelector('[data-dur-picker]');
+    const hEl = dp.querySelector('[data-h]'), mEl = dp.querySelector('[data-m]');
+    const hid = dp.querySelector('input[name=duration]'), out = df.querySelector('[data-dur]');
+    let h = 1, m = 0;
+    const pop = el => { el.classList.remove('pop'); void el.offsetWidth; el.classList.add('pop'); };
+    const paint = (animH, animM) => {
+      hEl.textContent = h; mEl.textContent = String(m).padStart(2, '0');
+      const label = (h ? h + 'h' : '') + (h && m ? ' ' : '') + (m ? m + 'm' : '');
+      hid.value = label; out.textContent = label ? '= ' + label : '';
+      out.classList.toggle('bad', !label);
+      if (animH) pop(hEl); if (animM) pop(mEl);
+    };
+    dp.addEventListener('click', e => {
+      const bh = e.target.closest('[data-dh]'), bm = e.target.closest('[data-dm]');
+      if (bh) h = Math.min(23, Math.max(0, h + +bh.dataset.dh));
+      if (bm) {
+        m += +bm.dataset.dm;
+        if (m > 45) { if (h < 23) { h++; } m = 0; }
+        else if (m < 0) { if (h > 0) { h--; m = 45; } else m = 0; }
+      }
+      if (bh || bm) paint(!!bh || m === 0, true);
+    });
+    df.querySelectorAll('[data-min]').forEach(b => b.addEventListener('click', () => {
+      const v = +b.dataset.min; h = Math.floor(v / 60); m = v % 60; paint(true, true);
+      df.querySelectorAll('[data-min]').forEach(x => x.classList.toggle('on', x === b));
+    }));
+    df.querySelector('form').addEventListener('submit', e => {
+      if (h * 60 + m <= 0) { e.preventDefault(); dp.classList.remove('shake'); void dp.offsetWidth; dp.classList.add('shake'); }
+    });
+    paint();
   }
+  // click ripple on buttons & chips (premium micro-interaction)
+  document.addEventListener('pointerdown', e => {
+    const b = e.target.closest('.btn-primary, .chip, .dur-btn, .icon-btn, .seg button, .seg a');
+    if (!b) return;
+    const rect = b.getBoundingClientRect(), d = Math.max(rect.width, rect.height) * 1.6;
+    const r = document.createElement('span'); r.className = 'ripple';
+    r.style.width = r.style.height = d + 'px';
+    r.style.left = (e.clientX - rect.left - d / 2) + 'px';
+    r.style.top = (e.clientY - rect.top - d / 2) + 'px';
+    b.appendChild(r); setTimeout(() => r.remove(), 650);
+  });
   // animated count-up for durations ([data-countup] -> "Xh Ym") and integers ([data-countint])
   const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   const fmtDur = m => { const h = Math.floor(m / 60), mm = m % 60; return h ? (mm ? h + 'h ' + mm + 'm' : h + 'h') : mm + 'm'; };
@@ -336,14 +369,31 @@ function logWorkCard(clients) {
       <div class="fld"><label>Client</label><input type="text" name="client" list="clientlist" placeholder="e.g. Acme Corp" required>
         <datalist id="clientlist">${clients.map(c => `<option value="${esc(c)}">`).join('')}</datalist></div>
       <div class="fld grow"><label>Task</label><input type="text" name="task" placeholder="What did you work on?" required></div>
-      <div class="fld"><label>Duration</label><input type="text" name="duration" placeholder="1h 30m" required></div>
+      <div class="fld"><label>Duration</label>
+        <div class="dur-picker" data-dur-picker>
+          <div class="dur-unit">
+            <button type="button" class="dur-btn" data-dh="-1" aria-label="One hour less">−</button>
+            <div class="dur-val"><b data-h>1</b><span>h</span></div>
+            <button type="button" class="dur-btn" data-dh="1" aria-label="One hour more">+</button>
+          </div>
+          <div class="dur-unit">
+            <button type="button" class="dur-btn" data-dm="-15" aria-label="Fifteen minutes less">−</button>
+            <div class="dur-val"><b data-m>00</b><span>m</span></div>
+            <button type="button" class="dur-btn" data-dm="15" aria-label="Fifteen minutes more">+</button>
+          </div>
+          <input type="hidden" name="duration" value="1h">
+        </div></div>
       <button type="submit" class="btn-primary">Add</button>
     </form>
     <div class="entry-foot">
       <div class="presets"><span class="presets-label">Quick set:</span>
-        <button type="button" class="chip" data-set="30m">30m</button><button type="button" class="chip" data-set="1h">1h</button>
-        <button type="button" class="chip" data-set="2h">2h</button><button type="button" class="chip" data-set="4h">4h</button></div>
-      <span class="dur-badge" data-dur></span>
+        <button type="button" class="chip" data-min="30">30m</button>
+        <button type="button" class="chip" data-min="60">1h</button>
+        <button type="button" class="chip" data-min="90">1h 30m</button>
+        <button type="button" class="chip" data-min="120">2h</button>
+        <button type="button" class="chip" data-min="240">4h</button>
+        <button type="button" class="chip" data-min="480">8h</button></div>
+      <span class="dur-badge" data-dur>= 1h</span>
     </div>
   </div>`;
 }
@@ -592,7 +642,7 @@ export function exportBody({ teams, employees, preview, period, teamId, employee
       <div class="fld"><label>Period</label><select name="period" class="sel">${periods.map(([p, l]) => `<option value="${p}" ${sel(period, p)}>${l}</option>`).join('')}</select></div>
       <div class="fld"><label>Team</label><select name="team" class="sel"><option value="">${isLead ? 'All my teams' : 'All teams'}</option>${teams.map(t => `<option value="${t.id}" ${sel(teamId, t.id)}>${esc(t.name)}</option>`).join('')}</select></div>
       <div class="fld grow"><label>Employee</label><select name="employee" class="sel"><option value="">Everyone in scope</option>${employees.map(e => `<option value="${e.id}" ${sel(employeeId, e.id)}>${esc(e.name)}</option>`).join('')}</select></div>
-      <button type="submit" class="btn-primary">${icon('download')} Download CSV</button>
+      <button type="submit" class="btn-primary btn-dl"><span class="dl-ic">${icon('download')}</span><span>Download CSV</span></button>
     </form>
     <p class="muted" style="margin:12px 0 0; font-size:12px">Tip: pick a single <b>Employee</b> for one person, or a <b>Team</b> for the whole team.</p>
   </div>
@@ -669,7 +719,8 @@ export function logsBody({ audit, actions, action, q, page, totalPages, total })
     </form>
   </div>
   <div class="card"><div class="card-head"><h3>${icon('history')} Activity log</h3>
-    <div class="row-actions"><span class="pill">${total} events</span><a class="btn-primary sm" href="${csvHref}">${icon('download')} Download CSV</a></div></div>
+    <div class="row-actions"><span class="pill">${total} events</span>
+      <a class="btn-primary sm btn-dl" href="${csvHref}"><span class="dl-ic">${icon('download')}</span><span>Download CSV</span></a></div></div>
     ${pager}
     ${auditTable(audit)}
   </div>`;
