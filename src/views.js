@@ -34,6 +34,9 @@ const ICON = {
 function icon(name, cls = '') {
   return `<svg class="ic ${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${ICON[name]}</svg>`;
 }
+// favicon: custom logo when uploaded, otherwise the bolt mark
+const FAVICON_DEFAULT = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='6' fill='%236366f1'/%3E%3Cpath d='M13 4 5 14h6l-1 6 8-10h-6l1-6z' fill='white'/%3E%3C/svg%3E";
+function faviconTag(brand) { return `<link rel="icon" href="${brand.logo || FAVICON_DEFAULT}">`; }
 function initials(name) { return name.trim().split(/\s+/).slice(0, 2).map(w => w[0]).join('').toUpperCase(); }
 function teamTags(teams) { return (teams && teams.length) ? teams.map(t => `<span class="tag">${esc(t.name)}</span>`).join(' ') : '<span class="muted">—</span>'; }
 
@@ -59,7 +62,7 @@ export function shell({ user, active, title, subtitle, body, brand }) {
   return `<!doctype html><html lang="en"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <script>(function(){try{var t=localStorage.getItem('theme');if(t)document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
-<title>${esc(title || 'Home')} · ${esc(brand.name)}</title><link rel="stylesheet" href="/style.css"></head><body>
+<title>${esc(title || 'Home')} · ${esc(brand.name)}</title>${faviconTag(brand)}<link rel="stylesheet" href="/style.css"></head><body>
 <div class="app">
   <aside class="sidebar">
     <div class="brand">${brandMark}<span>${esc(brand.name)}</span></div>
@@ -139,10 +142,28 @@ export function shell({ user, active, title, subtitle, body, brand }) {
       const v = +b.dataset.min; h = Math.floor(v / 60); m = v % 60; paint(true, true);
       df.querySelectorAll('[data-min]').forEach(x => x.classList.toggle('on', x === b));
     }));
-    df.querySelector('form').addEventListener('submit', e => {
-      if (h * 60 + m <= 0) { e.preventDefault(); dp.classList.remove('shake'); void dp.offsetWidth; dp.classList.add('shake'); }
+    // premium add moment: frosted-blur overlay + drawing check, then submit
+    const form = df.querySelector('form');
+    form.addEventListener('submit', e => {
+      if (h * 60 + m <= 0) { e.preventDefault(); dp.classList.remove('shake'); void dp.offsetWidth; dp.classList.add('shake'); return; }
+      if (form.dataset.busy || !form.checkValidity() || reduced) return;
+      e.preventDefault(); form.dataset.busy = '1';
+      const ov = document.createElement('div'); ov.className = 'add-overlay';
+      ov.innerHTML = '<div class="add-card"><svg viewBox="0 0 52 52" class="add-check">' +
+        '<circle cx="26" cy="26" r="24"/><path d="M15 27.5l7.5 7.5L37 19"/></svg>' +
+        '<div class="add-title">Logging your work</div><div class="add-sub"></div></div>';
+      ov.querySelector('.add-sub').textContent =
+        form.client.value.trim() + ' · ' + form.task.value.trim() + ' · ' + hid.value;
+      document.body.appendChild(ov);
+      setTimeout(() => form.submit(), 950);
     });
     paint();
+  }
+  // success toast after the add (auto-dismisses; URL cleaned so refresh won't re-show)
+  const toast = document.querySelector('[data-toast]');
+  if (toast) {
+    if (location.search) history.replaceState(null, '', location.pathname);
+    setTimeout(() => { toast.classList.add('out'); setTimeout(() => toast.remove(), 380); }, 2300);
   }
   // click ripple on buttons & chips (premium micro-interaction)
   document.addEventListener('pointerdown', e => {
@@ -349,11 +370,11 @@ function breakdownCard(rows, heading, icoName) {
       <div class="cbreak-val">${formatDuration(b.minutes)}</div></div>`).join('')}</div>`}</div>`;
 }
 
-function entriesTable(entries, { showDate = false, showActions = false } = {}) {
+function entriesTable(entries, { showDate = false, showActions = false, highlightFirst = false } = {}) {
   if (entries.length === 0) return `<p class="muted">No entries in this period.</p>`;
   return `<table><thead><tr>
     ${showDate ? '<th>Date</th>' : ''}<th>Client</th><th>Task</th><th>Logged at</th><th class="right">Duration</th>${showActions ? '<th></th>' : ''}</tr></thead>
-    <tbody>${entries.map(e => `<tr>
+    <tbody>${entries.map((e, i) => `<tr${highlightFirst && i === 0 ? ' class="row-new"' : ''}>
       ${showDate ? `<td class="muted mono">${esc(e.entry_date)}</td>` : ''}
       <td><span class="tag">${esc(e.client)}</span></td><td>${esc(e.task)}</td>
       <td class="muted mono">${esc(entryTime(e.created_at))}</td>
@@ -412,8 +433,9 @@ function sparkSvg(spark) {
     <defs><linearGradient id="sparkg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#a5b4fc"/><stop offset="1" stop-color="#818cf8"/></linearGradient></defs>${out}</svg>`;
 }
 
-export function dashboardBody({ firstName, greet, dateStr, stats, spark, todayEntries, clients }) {
+export function dashboardBody({ firstName, greet, dateStr, stats, spark, todayEntries, clients, added }) {
   return `
+  ${added ? `<div class="toast" data-toast>${icon('check')}<span>Task added</span></div>` : ''}
   <section class="hero">
     <div class="hero-main">
       <div class="hero-hi" data-greet="${esc(firstName)}">${esc(greet)}</div>
@@ -434,7 +456,7 @@ export function dashboardBody({ firstName, greet, dateStr, stats, spark, todayEn
   ${logWorkCard(clients)}
 
   <div class="card"><div class="card-head"><h3>Today's tasks</h3><span class="pill">${formatDuration(stats.todayMinutes)}</span></div>
-    ${entriesTable(todayEntries, { showActions: true })}</div>
+    ${entriesTable(todayEntries, { showActions: true, highlightFirst: added })}</div>
 
   <a class="explore" href="/insights">
     <span class="explore-ic">${icon('chart')}</span>
@@ -724,6 +746,21 @@ export function logsBody({ audit, actions, action, q, page, totalPages, total })
     ${pager}
     ${auditTable(audit)}
   </div>`;
+}
+
+/* ================= error pages (404 / 500) ================= */
+export function errorPage(code, message) {
+  const brand = getBrand();
+  return `<!doctype html><html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<script>(function(){try{var t=localStorage.getItem('theme');if(t)document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<title>${code} · ${esc(brand.name)}</title>${faviconTag(brand)}<link rel="stylesheet" href="/style.css"></head><body class="login-body">
+<div class="login-orbs"><span></span><span></span><span></span></div>
+<div class="err-wrap">
+  <div class="err-code">${code}</div>
+  <p class="err-msg">${esc(message)}</p>
+  <a class="btn-primary" href="/dashboard">Back to dashboard</a>
+</div></body></html>`;
 }
 
 /* ================= account (self-service password change) ================= */

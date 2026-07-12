@@ -304,6 +304,48 @@ th { color: var(--muted); font-weight: 600; font-size: 11px; text-transform: upp
 .chip .ripple, .dur-btn .ripple, .icon-btn .ripple, .seg .ripple { background: color-mix(in srgb, var(--accent) 30%, transparent); }
 @keyframes rippleGo { to { transform: scale(1); opacity: 0; } }
 
+/* ---------- add-task moment: frosted blur overlay + drawing check ---------- */
+.add-overlay { position: fixed; inset: 0; z-index: 120; display: grid; place-items: center;
+  background: color-mix(in srgb, var(--bg) 38%, transparent);
+  backdrop-filter: blur(14px) saturate(1.15); -webkit-backdrop-filter: blur(14px) saturate(1.15);
+  animation: fadeIn .22s ease both; }
+@keyframes fadeIn { from { opacity: 0; } }
+.add-card { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 34px 46px;
+  background: color-mix(in srgb, var(--card) 90%, transparent); border: 1px solid var(--border);
+  border-radius: 20px; box-shadow: 0 30px 70px rgba(16,24,40,.28);
+  animation: cardIn .38s cubic-bezier(.2,.9,.3,1.25) both; }
+@keyframes cardIn { from { opacity: 0; transform: scale(.9) translateY(12px); } }
+.add-check { width: 62px; height: 62px; margin-bottom: 8px; }
+.add-check circle { fill: none; stroke: var(--accent); stroke-width: 2.6; stroke-linecap: round;
+  stroke-dasharray: 151; stroke-dashoffset: 151; animation: drawStroke .5s .08s cubic-bezier(.65,0,.45,1) forwards; }
+.add-check path { fill: none; stroke: var(--accent-2); stroke-width: 3.4; stroke-linecap: round; stroke-linejoin: round;
+  stroke-dasharray: 40; stroke-dashoffset: 40; animation: drawStroke .32s .42s cubic-bezier(.65,0,.45,1) forwards; }
+@keyframes drawStroke { to { stroke-dashoffset: 0; } }
+.add-title { font-weight: 700; font-size: 16px; }
+.add-sub { color: var(--muted); font-size: 13px; max-width: 340px; text-align: center;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ---------- success toast (after redirect) ---------- */
+.toast { position: fixed; top: 18px; left: 50%; z-index: 110; display: flex; align-items: center; gap: 9px;
+  padding: 10px 18px; border-radius: 12px; font-weight: 600; font-size: 14px; color: var(--text);
+  background: color-mix(in srgb, var(--card) 92%, transparent); border: 1px solid var(--border);
+  box-shadow: 0 12px 34px rgba(16,24,40,.2); backdrop-filter: blur(8px);
+  animation: toastIn .45s cubic-bezier(.2,.9,.3,1.25) both; }
+.toast .ic { width: 16px; height: 16px; color: #10b981; }
+.toast.out { animation: toastOut .35s ease both; }
+@keyframes toastIn { from { opacity: 0; transform: translate(-50%, -18px); } to { opacity: 1; transform: translate(-50%, 0); } }
+@keyframes toastOut { to { opacity: 0; transform: translate(-50%, -18px); } }
+tr.row-new td { animation: rowGlow 1.8s ease .35s both; }
+@keyframes rowGlow { 0%, 35% { background: var(--accent-soft); } 100% { background: transparent; } }
+
+/* ---------- error pages ---------- */
+.err-wrap { position: relative; z-index: 1; display: flex; flex-direction: column; align-items: center; gap: 8px;
+  text-align: center; animation: rise .5s cubic-bezier(.2,.7,.3,1) both; }
+.err-code { font-size: 96px; font-weight: 800; letter-spacing: -.04em; line-height: 1;
+  background: linear-gradient(120deg, var(--accent), var(--accent-2)); -webkit-background-clip: text; background-clip: text; color: transparent; }
+.err-msg { color: var(--muted); margin: 0 0 14px; max-width: 380px; }
+.err-wrap .btn-primary { text-decoration: none; }
+
 /* ---------- animated download button ---------- */
 .btn-dl { display: inline-flex; align-items: center; gap: 8px; }
 .btn-dl .dl-ic { display: inline-grid; place-items: center; }

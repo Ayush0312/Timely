@@ -13,7 +13,7 @@ import {
 } from './stats.js';
 import {
   shell, loginPage, loginSuccessPage, dashboardBody, insightsBody, userDetailBody,
-  teamBody, organizationBody, exportBody, adminBody, logsBody, usersBody, feedbackBody, accountBody,
+  teamBody, organizationBody, exportBody, adminBody, logsBody, usersBody, feedbackBody, accountBody, errorPage,
 } from './views.js';
 
 const dir = path.dirname(fileURLToPath(import.meta.url));
@@ -69,6 +69,7 @@ const sessionSecret = process.env.SESSION_SECRET || (() => {
   return randomBytes(32).toString('hex');
 })();
 app.use(session({
+  name: 'timely.sid',
   secret: sessionSecret,
   store: new SqliteSessionStore(),
   resave: false, saveUninitialized: false,
@@ -141,6 +142,7 @@ app.get('/dashboard', (req, res) => {
       spark: last7([req.user.id]),
       clients: knownClients(req.user.id),
       todayEntries: db.prepare('SELECT * FROM entries WHERE user_id = ? AND entry_date = ? ORDER BY created_at DESC').all(req.user.id, today()),
+      added: req.query.added === '1',
     }),
   }));
 });
@@ -152,6 +154,7 @@ app.post('/entries', (req, res) => {
   if (client && task && minutes && minutes > 0) {
     db.prepare('INSERT INTO entries (user_id, client, task, entry_date, minutes, created_at) VALUES (?,?,?,?,?,?)')
       .run(req.user.id, client, task, today(), minutes, new Date().toISOString());
+    return res.redirect('/dashboard?added=1');
   }
   res.redirect('/dashboard');
 });
@@ -545,5 +548,18 @@ app.post('/admin/designations/:id/delete', requireRole('super_admin'), requireFe
   res.redirect('/admin');
 });
 
+/* ---- branded 404 + safe error handler (no stack traces to clients) ---- */
+app.use((req, res) => res.status(404).send(errorPage(404, "This page doesn't exist — it may have been moved or removed.")));
+app.use((err, req, res, next) => {
+  console.error(err);
+  if (res.headersSent) return next(err);
+  res.status(500).send(errorPage(500, 'Something went wrong on our side. Please try again.'));
+});
+
 const PORT = process.env.PORT || 3000;
-app.listen(PORT, () => console.log(`Timely running at http://localhost:${PORT}`));
+const server = app.listen(PORT, () => console.log(`Timely running at http://localhost:${PORT}`));
+// graceful shutdown (docker stop / ctrl-c): finish in-flight requests, then exit
+for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => {
+  server.close(() => process.exit(0));
+  setTimeout(() => process.exit(0), 5000).unref(); // hard stop if connections hang
+});

@@ -7,6 +7,8 @@ const dir = path.dirname(fileURLToPath(import.meta.url));
 // DB_PATH lets deployments point the database at a mounted volume (see docker-compose.yml)
 const dbPath = process.env.DB_PATH ? path.resolve(process.env.DB_PATH) : path.join(dir, '..', 'data.sqlite');
 export const db = new DatabaseSync(dbPath);
+db.exec('PRAGMA journal_mode = WAL');   // better read/write concurrency, safe on crash
+db.exec('PRAGMA foreign_keys = ON');
 
 db.exec(`
   CREATE TABLE IF NOT EXISTS teams (
