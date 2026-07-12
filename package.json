@@ -1,14 +1,14 @@
 {
   "name": "timetracker",
   "version": "1.0.0",
-  "description": "",
-  "main": "index.js",
+  "description": "Timely — a simple, premium time-tracking app for employees and teams.",
+  "main": "src/server.js",
   "scripts": {
     "start": "node src/server.js"
   },
-  "keywords": [],
-  "author": "",
-  "license": "ISC",
+  "keywords": ["time-tracking", "timesheet"],
+  "author": "Ayush Singh",
+  "license": "Apache-2.0",
   "type": "module",
   "dependencies": {
     "express": "^5.2.1",
