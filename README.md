@@ -35,15 +35,9 @@ username: admin
 password: admin123   (Super Admin — change this immediately)
 ```
 
-### Demo data
+## Deploying to a server
 
-`seed.js` wipes the database and fills it with sample users, teams and months of entries — useful for trying out the dashboards and charts:
-
-```bash
-node seed.js
-```
-
-⚠️ This **replaces** any existing data. Don't run it against a database you care about.
+See **[DEPLOYMENT.md](DEPLOYMENT.md)** for the full production guide — Docker + nginx + Let's Encrypt HTTPS, updates, backups, and troubleshooting.
 
 ## Docker (production, with HTTPS)
 
@@ -81,7 +75,8 @@ src/
   views.js    server-rendered HTML (no client framework)
 public/
   style.css   theming (light/dark), layout, animations
-seed.js       optional demo-data generator
+nginx/
+  nginx.conf  TLS reverse proxy (production)
 ```
 
 ## Tech stack
