@@ -233,7 +233,7 @@ export function loginPage({ error }) {
   return `<!doctype html><html lang="en"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <script>(function(){try{var t=localStorage.getItem('theme');if(t)document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
-<title>Sign in · ${esc(brand.name)}</title><link rel="stylesheet" href="/style.css"></head><body class="login-body">
+<title>Sign in · ${esc(brand.name)}</title>${faviconTag(brand)}<link rel="stylesheet" href="/style.css"></head><body class="login-body">
 <div class="login-orbs"><span></span><span></span><span></span></div>
 <div class="login-shell">
   <section class="login-brandside">
@@ -272,7 +272,7 @@ export function loginSuccessPage({ name }) {
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="refresh" content="1;url=/dashboard">
 <script>(function(){try{var t=localStorage.getItem('theme');if(t)document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
-<title>Welcome · ${esc(brand.name)}</title><link rel="stylesheet" href="/style.css"></head><body class="login-body">
+<title>Welcome · ${esc(brand.name)}</title>${faviconTag(brand)}<link rel="stylesheet" href="/style.css"></head><body class="login-body">
 <div class="success-mini"><span class="success-mini-ic">${icon('check')}</span><span class="success-mini-txt">Welcome, ${esc(name.split(' ')[0])}</span></div>
 <script>setTimeout(function(){ location.replace('/dashboard'); }, 450);</script>
 </body></html>`;
