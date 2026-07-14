@@ -370,26 +370,38 @@ function breakdownCard(rows, heading, icoName) {
       <div class="cbreak-val">${formatDuration(b.minutes)}</div></div>`).join('')}</div>`}</div>`;
 }
 
-function entriesTable(entries, { showDate = false, showActions = false, highlightFirst = false } = {}) {
+function entriesTable(entries, { showDate = false, showActions = false, highlightFirst = false, adminDelete = false, adminUserId = null, period = 'month' } = {}) {
   if (entries.length === 0) return `<p class="muted">No entries in this period.</p>`;
   return `<table><thead><tr>
-    ${showDate ? '<th>Date</th>' : ''}<th>Client</th><th>Task</th><th>Logged at</th><th class="right">Duration</th>${showActions ? '<th></th>' : ''}</tr></thead>
+    ${showDate ? '<th>Date</th>' : ''}<th>Client</th><th>Task</th><th>Logged at</th><th class="right">Duration</th>${showActions || adminDelete ? '<th></th>' : ''}</tr></thead>
     <tbody>${entries.map((e, i) => `<tr${highlightFirst && i === 0 ? ' class="row-new"' : ''}>
       ${showDate ? `<td class="muted mono">${esc(e.entry_date)}</td>` : ''}
       <td><span class="tag">${esc(e.client)}</span></td><td>${esc(e.task)}</td>
       <td class="muted mono">${esc(entryTime(e.created_at))}</td>
       <td class="right mono">${formatDuration(e.minutes)}</td>
       ${showActions ? `<td class="right"><form method="post" action="/entries/${e.id}/delete"><button class="link-btn">Remove</button></form></td>` : ''}
+      ${adminDelete ? `<td class="right"><form method="post" action="/admin/users/${adminUserId}/entries/${e.id}/delete?period=${period}" onsubmit="return confirm('Delete this entry?')"><button class="link-btn danger-link">Delete</button></form></td>` : ''}
     </tr>`).join('')}</tbody></table>`;
 }
 
-function logWorkCard(clients) {
+function logWorkCard(clients, { allowPastDays = 0, todayStr = '' } = {}) {
+  // Compute min date for the date picker
+  let minDate = todayStr;
+  if (allowPastDays > 0 && todayStr) {
+    const d = new Date(todayStr + 'T00:00:00');
+    d.setDate(d.getDate() - allowPastDays);
+    minDate = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  }
+  const dateField = allowPastDays > 0
+    ? `<div class="fld"><label>Date</label><input type="date" name="entry_date" value="${esc(todayStr)}" min="${esc(minDate)}" max="${esc(todayStr)}" required></div>`
+    : `<input type="hidden" name="entry_date" value="${esc(todayStr)}">`;
   return `<div class="card entry-card" data-dur-form>
-    <div class="card-head"><h3>${icon('briefcase')} Log work</h3></div>
+    <div class="card-head"><h3>${icon('briefcase')} Log work</h3>${allowPastDays > 0 ? `<span class="pill">Past ${allowPastDays} days allowed</span>` : ''}</div>
     <form method="post" action="/entries" class="entry-form">
       <div class="fld"><label>Client</label><input type="text" name="client" list="clientlist" placeholder="e.g. Acme Corp" required>
         <datalist id="clientlist">${clients.map(c => `<option value="${esc(c)}">`).join('')}</datalist></div>
       <div class="fld grow"><label>Task</label><input type="text" name="task" placeholder="What did you work on?" required></div>
+      ${dateField}
       <div class="fld"><label>Duration</label>
         <div class="dur-picker" data-dur-picker>
           <div class="dur-unit">
@@ -433,7 +445,7 @@ function sparkSvg(spark) {
     <defs><linearGradient id="sparkg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#a5b4fc"/><stop offset="1" stop-color="#818cf8"/></linearGradient></defs>${out}</svg>`;
 }
 
-export function dashboardBody({ firstName, greet, dateStr, stats, spark, todayEntries, clients, added }) {
+export function dashboardBody({ firstName, greet, dateStr, stats, spark, todayEntries, clients, added, allowPastDays, todayStr }) {
   return `
   ${added ? `<div class="toast" data-toast>${icon('check')}<span>Task added</span></div>` : ''}
   <section class="hero">
@@ -453,7 +465,7 @@ export function dashboardBody({ firstName, greet, dateStr, stats, spark, todayEn
     </div>
   </section>
 
-  ${logWorkCard(clients)}
+  ${logWorkCard(clients, { allowPastDays: allowPastDays || 0, todayStr: todayStr || '' })}
 
   <div class="card"><div class="card-head"><h3>Today's tasks</h3><span class="pill">${formatDuration(stats.todayMinutes)}</span></div>
     ${entriesTable(todayEntries, { showActions: true, highlightFirst: added })}</div>
@@ -544,11 +556,12 @@ export function insightsBody({ data, view, years, repY, repM, weekOptions, selec
 }
 
 /* ================= drill-down ================= */
-export function userDetailBody({ target, teams, stats, clientRows, taskRows, entries, period, backHref }) {
+export function userDetailBody({ target, teams, stats, clientRows, taskRows, entries, period, backHref, canDeleteEntries, deleted }) {
   const periods = [['day', 'Day'], ['week', 'Week'], ['month', 'Month'], ['year', 'Year'], ['all', 'All']];
   const desigLabel = target.designation_name || ROLE_LABEL[target.role];
   return `
   <a class="back" href="${backHref}">${icon('back')} Back</a>
+  ${deleted ? `<div class="flash success sent-flash">${icon('check')} Entry deleted.</div>` : ''}
   <div class="card detail-head">
     <div class="avatar lg">${esc(initials(target.name))}</div>
     <div><div class="detail-name">${esc(target.name)}</div>
@@ -565,7 +578,8 @@ export function userDetailBody({ target, teams, stats, clientRows, taskRows, ent
   <div class="grid-2">${breakdownCard(clientRows, 'Time by client (this week)', 'briefcase')}${breakdownCard(taskRows, 'Time by task (this week)', 'list')}</div>
   <div class="card"><div class="card-head"><h3>Entries</h3>
     <div class="seg">${periods.map(([p, l]) => `<a class="${period === p ? 'on' : ''}" href="?period=${p}">${l}</a>`).join('')}</div></div>
-    ${entriesTable(entries, { showDate: period !== 'day' })}</div>`;
+    ${canDeleteEntries && entries.length > 0 ? `<div class="card-actions" style="margin-bottom:12px"><form method="post" action="/admin/users/${target.id}/entries/delete-all" onsubmit="return confirm('Delete ALL ${entries.length} entries for ${esc(target.name)}? This cannot be undone.')"><button class="link-btn danger-link">Delete all entries (${entries.length})</button></form></div>` : ''}
+    ${entriesTable(entries, { showDate: period !== 'day', adminDelete: canDeleteEntries, adminUserId: canDeleteEntries ? target.id : null, period })}</div>`;
 }
 
 /* ================= team ================= */
@@ -654,14 +668,18 @@ export function organizationBody({ data, view, years, repY, repM, weekOptions, s
 }
 
 /* ================= export ================= */
-export function exportBody({ teams, employees, preview, period, teamId, employeeId, isLead }) {
-  const periods = [['day', 'Today'], ['week', 'This week'], ['month', 'This month'], ['year', 'This year'], ['all', 'All time']];
+export function exportBody({ teams, employees, preview, period, dateFrom, dateTo, teamId, employeeId, isLead }) {
+  const periods = [['day', 'Today'], ['week', 'This week'], ['month', 'This month'], ['year', 'This year'], ['all', 'All time'], ['custom', 'Custom range']];
   const sel = (a, b) => String(a) === String(b) ? 'selected' : '';
   return `
   <div class="card"><div class="card-head"><h3>${icon('download')} Export timesheet data</h3></div>
     <p class="muted" style="margin-top:0">Detailed CSV — total duration per task, grouped by employee. Opens in Excel / Google Sheets.</p>
     <form method="get" action="/export.csv" class="entry-form">
-      <div class="fld"><label>Period</label><select name="period" class="sel">${periods.map(([p, l]) => `<option value="${p}" ${sel(period, p)}>${l}</option>`).join('')}</select></div>
+      <div class="fld"><label>Period</label><select name="period" class="sel" onchange="document.getElementById('custom-dates').style.display=this.value==='custom'?'flex':'none'">${periods.map(([p, l]) => `<option value="${p}" ${sel(period, p)}>${l}</option>`).join('')}</select></div>
+      <div id="custom-dates" style="display: ${period === 'custom' ? 'flex' : 'none'}; gap: 12px;">
+        <div class="fld"><label>From</label><input type="date" name="date_from" ${dateFrom ? `value="${esc(dateFrom)}"` : ''}></div>
+        <div class="fld"><label>To</label><input type="date" name="date_to" ${dateTo ? `value="${esc(dateTo)}"` : ''}></div>
+      </div>
       <div class="fld"><label>Team</label><select name="team" class="sel"><option value="">${isLead ? 'All my teams' : 'All teams'}</option>${teams.map(t => `<option value="${t.id}" ${sel(teamId, t.id)}>${esc(t.name)}</option>`).join('')}</select></div>
       <div class="fld grow"><label>Employee</label><select name="employee" class="sel"><option value="">Everyone in scope</option>${employees.map(e => `<option value="${e.id}" ${sel(employeeId, e.id)}>${esc(e.name)}</option>`).join('')}</select></div>
       <button type="submit" class="btn-primary btn-dl"><span class="dl-ic">${icon('download')}</span><span>Download CSV</span></button>
@@ -836,7 +854,7 @@ function permissionsCard({ roleFeatures, features, allRoles }) {
   </div>`;
 }
 
-export function adminBody({ users, teams, roles, brand, canBrand, stats, roleFeatures, features, allRoles, designations, isSuperAdmin }) {
+export function adminBody({ users, teams, roles, brand, canBrand, stats, roleFeatures, features, allRoles, designations, isSuperAdmin, pastDays }) {
   const teamChecks = (checked = []) => teams.map(t =>
     `<label class="chk"><input type="checkbox" name="team_ids" value="${t.id}" ${checked.includes(t.id) ? 'checked' : ''}> ${esc(t.name)}</label>`).join('');
   const ACCESS_LABEL = { employee: 'Minimum', lead: 'Lead', manager: 'Manager' };
@@ -874,6 +892,7 @@ export function adminBody({ users, teams, roles, brand, canBrand, stats, roleFea
       </tr>`).join('')}</tbody></table>`}</div>
   </div>
   ${isSuperAdmin ? designationsCard(designations) : ''}
+  ${isSuperAdmin ? pastDaysCard(pastDays) : ''}
   <div class="card"><div class="card-head"><h3>All users</h3><span class="pill">${users.length}</span></div>
     <table><thead><tr><th>Name</th><th>Username</th><th>Designation</th><th>Access</th><th>Teams</th><th></th></tr></thead>
     <tbody>${users.map(u => `<tr>
@@ -902,6 +921,18 @@ export function adminBody({ users, teams, roles, brand, canBrand, stats, roleFea
           </form></details>
         <form method="post" action="/admin/users/${u.id}/delete" onsubmit="return confirm('Delete user?')"><button class="link-btn">Delete</button></form></td>
     </tr>`).join('')}</tbody></table></div>`;
+}
+
+function pastDaysCard(pastDays) {
+  return `<div class="card"><div class="card-head"><h3>${icon('calendar')} Past-date entries</h3></div>
+    <p class="muted" style="margin-top:0">Allow users to log time for past dates. Set to <b>0</b> to restrict entries to today only, or up to <b>15</b> days back.</p>
+    <form method="post" action="/admin/settings/past-days" class="entry-form">
+      <div class="fld"><label>Days back allowed</label>
+        <input type="number" name="allow_past_days" value="${pastDays}" min="0" max="15" step="1" required style="width:80px"></div>
+      <button type="submit" class="btn-primary">Save</button>
+    </form>
+    <p class="muted" style="margin:10px 0 0; font-size:12px">Current: <b>${pastDays === 0 ? 'Today only' : pastDays + ' day' + (pastDays > 1 ? 's' : '') + ' back'}</b>. When enabled, the dashboard "Log work" form shows a date picker.</p>
+  </div>`;
 }
 
 function designationsCard(designations) {

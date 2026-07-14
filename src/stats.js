@@ -225,12 +225,21 @@ export function knownClients(userId) {
 }
 
 /* ---------------- entry lists ---------------- */
-export function periodPredicate(period) {
+export function periodPredicate(period, dateFrom, dateTo) {
   const now = new Date();
   if (period === 'day') return { sql: 'entry_date = ?', args: [today()] };
   if (period === 'week') return { sql: 'entry_date >= ?', args: [ymd(startOfWeek(now))] };
   if (period === 'year') return { sql: 'entry_date LIKE ?', args: [`${now.getFullYear()}%`] };
   if (period === 'all') return { sql: '1=1', args: [] };
+  if (period === 'custom') {
+    const rx = /^\d{4}-\d{2}-\d{2}$/;
+    const hasFrom = dateFrom && rx.test(dateFrom);
+    const hasTo = dateTo && rx.test(dateTo);
+    if (hasFrom && hasTo) return { sql: 'entry_date BETWEEN ? AND ?', args: [dateFrom, dateTo] };
+    if (hasFrom) return { sql: 'entry_date >= ?', args: [dateFrom] };
+    if (hasTo) return { sql: 'entry_date <= ?', args: [dateTo] };
+    return { sql: '1=1', args: [] };
+  }
   return { sql: 'entry_date LIKE ?', args: [`${now.getFullYear()}-${pad(now.getMonth() + 1)}%`] };
 }
 export function userEntries(userId, period, limit = 300) {
@@ -244,8 +253,8 @@ export function entriesRange(userId, from, to, limit = 100) {
 }
 
 /* ---------------- export ---------------- */
-export function exportRows(period, userIds) {
-  const p = periodPredicate(period);
+export function exportRows(period, userIds, dateFrom, dateTo) {
+  const p = periodPredicate(period, dateFrom, dateTo);
   let where = p.sql, args = [...p.args];
   if (userIds) {
     if (userIds.length === 0) userIds = [-1];

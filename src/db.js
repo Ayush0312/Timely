@@ -205,6 +205,28 @@ export function countAudit({ action, q } = {}) {
   return db.prepare(sql).get(...args).c;
 }
 
+/* ---- super-admin: entry management ---- */
+export function deleteEntryById(entryId) {
+  return db.prepare('DELETE FROM entries WHERE id = ?').run(entryId);
+}
+export function deleteUserEntries(userId) {
+  return db.prepare('DELETE FROM entries WHERE user_id = ?').run(userId);
+}
+export function getEntryById(entryId) {
+  return db.prepare('SELECT * FROM entries WHERE id = ?').get(entryId) || null;
+}
+
+/* ---- past-date entry setting ---- */
+export function getPastDaysSetting() {
+  const v = parseInt(getSetting('allow_past_days', '0'), 10);
+  return isNaN(v) ? 0 : Math.max(0, Math.min(15, v));
+}
+export function setPastDaysSetting(n) {
+  const v = Math.max(0, Math.min(15, parseInt(n, 10) || 0));
+  setSetting('allow_past_days', String(v));
+  return v;
+}
+
 /* ---- feedback (improvements & issues, for the developer) ---- */
 export function addFeedback(userId, name, category, message) {
   db.prepare('INSERT INTO feedback (at, user_id, name, category, message) VALUES (?,?,?,?,?)')

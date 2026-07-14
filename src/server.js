@@ -3,7 +3,7 @@ import session from 'express-session';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomBytes } from 'node:crypto';
-import { db, hashPassword, verifyPassword, teamsOfUser, memberIdsOfTeam, setUserTeams, getBrand, setSetting, logAudit, searchAudit, countAudit, auditActions, addFeedback, allFeedback, feedbackCount, getRoleFeatures, setRoleFeatures, FEATURES, FEATURE_ROLES, designations, getDesignationRole, syncRoleFromDesignation, getDesignation } from './db.js';
+import { db, hashPassword, verifyPassword, teamsOfUser, memberIdsOfTeam, setUserTeams, getBrand, setSetting, logAudit, searchAudit, countAudit, auditActions, addFeedback, allFeedback, feedbackCount, getRoleFeatures, setRoleFeatures, FEATURES, FEATURE_ROLES, designations, getDesignationRole, syncRoleFromDesignation, getDesignation, deleteEntryById, deleteUserEntries, getEntryById, getPastDaysSetting, setPastDaysSetting } from './db.js';
 import { requireAuth, requireRole, requireFeature, visibleUserIds, assignableRoles, ROLE_LABEL } from './auth.js';
 import {
   computeStats, chartFor, yearsWithData, last7, monthWeeks,
@@ -134,6 +134,7 @@ app.use(requireAuth);
 /* ---- landing: premium minimal dashboard ---- */
 app.get('/dashboard', (req, res) => {
   const g = greeting(req.user.name);
+  const allowPastDays = getPastDaysSetting();
   res.send(shell({
     user: req.user, active: 'dashboard', title: '',
     body: dashboardBody({
@@ -143,6 +144,8 @@ app.get('/dashboard', (req, res) => {
       clients: knownClients(req.user.id),
       todayEntries: db.prepare('SELECT * FROM entries WHERE user_id = ? AND entry_date = ? ORDER BY created_at DESC').all(req.user.id, today()),
       added: req.query.added === '1',
+      allowPastDays,
+      todayStr: today(),
     }),
   }));
 });
@@ -151,9 +154,21 @@ app.post('/entries', (req, res) => {
   const client = (req.body.client || '').trim();
   const task = (req.body.task || '').trim();
   const minutes = parseDuration(req.body.duration);
+  // Determine the valid date range based on the past-days setting
+  const allowPastDays = getPastDaysSetting();
+  const todayStr = today();
+  let entryDate = todayStr;
+  if (req.body.entry_date && /^\d{4}-\d{2}-\d{2}$/.test(req.body.entry_date)) {
+    const minDate = new Date();
+    minDate.setDate(minDate.getDate() - allowPastDays);
+    const minStr = `${minDate.getFullYear()}-${String(minDate.getMonth() + 1).padStart(2, '0')}-${String(minDate.getDate()).padStart(2, '0')}`;
+    if (req.body.entry_date >= minStr && req.body.entry_date <= todayStr) {
+      entryDate = req.body.entry_date;
+    }
+  }
   if (client && task && minutes && minutes > 0) {
     db.prepare('INSERT INTO entries (user_id, client, task, entry_date, minutes, created_at) VALUES (?,?,?,?,?,?)')
-      .run(req.user.id, client, task, today(), minutes, new Date().toISOString());
+      .run(req.user.id, client, task, entryDate, minutes, new Date().toISOString());
     return res.redirect('/dashboard?added=1');
   }
   res.redirect('/dashboard');
@@ -206,11 +221,13 @@ app.get('/user/:id', (req, res) => {
     const ref = new URL(req.headers.referer || '', 'http://internal');
     if (/^\/(team|organization|admin|users)/.test(ref.pathname)) backHref = ref.pathname + ref.search;
   } catch { /* keep default */ }
+  const canDeleteEntries = req.user.role === 'super_admin' && id !== req.user.id;
   res.send(shell({
     user: req.user, active: '', title: target.name, subtitle: 'Employee detail',
     body: userDetailBody({
-      target, teams: teamsOfUser(id), period, backHref,
+      target, teams: teamsOfUser(id), period, backHref, canDeleteEntries,
       stats: computeStats([id]), clientRows: clientBreakdown([id]), taskRows: taskBreakdown([id]), entries: userEntries(id, period),
+      deleted: req.query.deleted === '1',
     }),
   }));
 });
@@ -281,27 +298,35 @@ function exportScope(user, { team, employee } = {}) {
 }
 
 app.get('/export', requireRole('lead'), requireFeature('export'), (req, res) => {
-  const period = ['day', 'week', 'month', 'year', 'all'].includes(req.query.period) ? req.query.period : 'month';
+  const period = ['day', 'week', 'month', 'year', 'all', 'custom'].includes(req.query.period) ? req.query.period : 'month';
   const sc = exportScope(req.user, req.query);
+  const dateFrom = req.query.date_from;
+  const dateTo = req.query.date_to;
   res.send(shell({ user: req.user, active: 'export', title: 'Export',
     subtitle: sc.isLead ? 'Your team — detailed CSV, total duration per task' : 'Detailed CSV — total duration per task, by employee & team',
-    body: exportBody({ ...sc, preview: exportRows(period, sc.ids), period }) }));
+    body: exportBody({ ...sc, preview: exportRows(period, sc.ids, dateFrom, dateTo), period, dateFrom, dateTo }) }));
 });
 
 app.get('/export.csv', requireRole('lead'), requireFeature('export'), (req, res) => {
-  const period = ['day', 'week', 'month', 'year', 'all'].includes(req.query.period) ? req.query.period : 'month';
+  const period = ['day', 'week', 'month', 'year', 'all', 'custom'].includes(req.query.period) ? req.query.period : 'month';
   const sc = exportScope(req.user, req.query);
+  const dateFrom = req.query.date_from;
+  const dateTo = req.query.date_to;
   const detail = sc.employeeId ? `employee ${sc.employeeId}` : (sc.teamId ? `team ${sc.teamId}` : 'all');
   logAudit(req.user.name, 'export', `${period} · ${detail}`);
-  const rows = exportRows(period, sc.ids);
+  const rows = exportRows(period, sc.ids, dateFrom, dateTo);
   const q = s => `"${String(s ?? '').replace(/"/g, '""')}"`;
   const lines = [['Employee', 'Role', 'Teams', 'Client', 'Task', 'Total Duration', 'Total Hours', 'Entries'].join(',')];
   for (const r of rows) lines.push([q(r.employee), q(ROLE_LABEL[r.role] || r.role), q(r.teams || ''), q(r.client), q(r.task), q(formatDuration(r.minutes)), hoursDecimal(r.minutes), r.entries].join(','));
   let scope = 'all';
   if (sc.employeeId) scope = (db.prepare('SELECT name FROM users WHERE id = ?').get(sc.employeeId)?.name || 'employee').replace(/\s+/g, '-');
   else if (sc.teamId) scope = (teamsById().find(t => t.id === sc.teamId)?.name || 'team').replace(/\s+/g, '-');
+  let periodLabel = period;
+  if (period === 'custom') {
+    periodLabel = [dateFrom, dateTo].filter(Boolean).join('-to-') || 'custom';
+  }
   res.setHeader('Content-Type', 'text/csv; charset=utf-8');
-  res.setHeader('Content-Disposition', `attachment; filename="timesheet-${scope}-${period}-${today()}.csv"`);
+  res.setHeader('Content-Disposition', `attachment; filename="timesheet-${scope}-${periodLabel}-${today()}.csv"`);
   res.send('﻿' + lines.join('\r\n'));
 });
 
@@ -344,6 +369,7 @@ app.get('/admin', requireRole('manager'), requireFeature('admin'), (req, res) =>
       brand: getBrand(), canBrand: req.user.role === 'super_admin',
       roleFeatures: getRoleFeatures(), features: FEATURES, allRoles: FEATURE_ROLES,
       designations: desigs, isSuperAdmin: req.user.role === 'super_admin',
+      pastDays: getPastDaysSetting(),
       stats: {
         users: users.length, teams: teams.length, feedback: feedbackCount(),
         events: db.prepare('SELECT COUNT(*) AS c FROM audit_log').get().c,
@@ -537,6 +563,37 @@ app.post('/admin/designations', requireRole('super_admin'), requireFeature('admi
   } catch { /* duplicate name */ }
   res.redirect('/admin');
 });
+/* ---- super-admin: delete any user's entries ---- */
+app.post('/admin/users/:id/entries/:entryId/delete', requireRole('super_admin'), requireFeature('admin'), (req, res) => {
+  const userId = parseInt(req.params.id, 10);
+  const entryId = parseInt(req.params.entryId, 10);
+  const entry = getEntryById(entryId);
+  if (entry && entry.user_id === userId) {
+    const target = db.prepare('SELECT name FROM users WHERE id = ?').get(userId);
+    deleteEntryById(entryId);
+    logAudit(req.user.name, 'entry.delete', `${target ? target.name : '#' + userId} · ${entry.client} · ${entry.task} · ${entry.entry_date}`);
+  }
+  res.redirect(`/user/${userId}?period=${req.query.period || 'month'}&deleted=1`);
+});
+
+app.post('/admin/users/:id/entries/delete-all', requireRole('super_admin'), requireFeature('admin'), (req, res) => {
+  const userId = parseInt(req.params.id, 10);
+  const target = db.prepare('SELECT name FROM users WHERE id = ?').get(userId);
+  if (target) {
+    const count = db.prepare('SELECT COUNT(*) AS c FROM entries WHERE user_id = ?').get(userId).c;
+    deleteUserEntries(userId);
+    logAudit(req.user.name, 'entries.delete_all', `${target.name} · ${count} entries removed`);
+  }
+  res.redirect(`/user/${userId}?deleted=1`);
+});
+
+/* ---- super-admin: past-date entry setting ---- */
+app.post('/admin/settings/past-days', requireRole('super_admin'), requireFeature('admin'), (req, res) => {
+  const days = setPastDaysSetting(req.body.allow_past_days);
+  logAudit(req.user.name, 'settings.past_days', `set to ${days} days`);
+  res.redirect('/admin');
+});
+
 app.post('/admin/designations/:id/delete', requireRole('super_admin'), requireFeature('admin'), (req, res) => {
   const id = parseInt(req.params.id, 10);
   const d = db.prepare('SELECT name FROM designations WHERE id = ?').get(id);
