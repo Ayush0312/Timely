@@ -13,6 +13,9 @@ services:
       SESSION_SECRET: ${SESSION_SECRET:-}
       # nginx terminates TLS and forwards X-Forwarded-* headers
       TRUST_PROXY: "1"
+      # Local timezone — controls the "today" boundary and displayed timestamps.
+      # Override in .env (e.g. TZ=Asia/Kolkata); defaults to Asia/Kolkata.
+      TZ: ${TZ:-Asia/Kolkata}
     volumes:
       - timetracker-data:/app/data
     restart: unless-stopped
@@ -23,6 +26,8 @@ services:
     image: nginx:1.27-alpine
     depends_on:
       - timetracker
+    environment:
+      TZ: ${TZ:-Asia/Kolkata}
     ports:
       - "80:80"
       - "443:443"

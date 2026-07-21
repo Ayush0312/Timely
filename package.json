@@ -6,12 +6,18 @@
   "scripts": {
     "start": "node src/server.js"
   },
-  "keywords": ["time-tracking", "timesheet"],
+  "keywords": [
+    "time-tracking",
+    "timesheet"
+  ],
   "author": "Ayush Singh",
   "license": "Apache-2.0",
   "type": "module",
-  "engines": { "node": ">=22.5" },
+  "engines": {
+    "node": ">=22.5"
+  },
   "dependencies": {
+    "exceljs": "^4.4.0",
     "express": "^5.2.1",
     "express-session": "^1.19.0"
   }

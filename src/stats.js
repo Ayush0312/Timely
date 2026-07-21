@@ -40,7 +40,7 @@ export function hoursDecimal(minutes) { return (Math.round((minutes / 60) * 100)
 
 /** ISO timestamp -> local "h:mm AM/PM" (the time the task was logged). */
 export function entryTime(iso) {
-  try { return new Date(iso).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }); }
+  try { return new Date(iso).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Kolkata' }); }
   catch { return ''; }
 }
 
@@ -252,22 +252,138 @@ export function entriesRange(userId, from, to, limit = 100) {
     .all(userId, from, to, limit);
 }
 
-/* ---------------- export ---------------- */
-export function exportRows(period, userIds, dateFrom, dateTo) {
-  const p = periodPredicate(period, dateFrom, dateTo);
-  let where = p.sql, args = [...p.args];
-  if (userIds) {
-    if (userIds.length === 0) userIds = [-1];
-    where += ` AND e.user_id IN (${userIds.map(() => '?').join(',')})`;
-    args.push(...userIds);
+/* ---------------- detailed timesheet workbook (one sheet per month/week) ---------------- */
+const MAX_GRID_DAYS = 750;  // clamp the overall range (guards runaway "all"/multi-year exports)
+const MAX_SHEETS = 60;      // clamp the number of month/week sheets
+
+function parseYmd(s) { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d); }
+
+/** Resolve a period (+ optional custom dates) into a concrete { start, end } YYYY-MM-DD range. */
+export function gridDateRange(period, dateFrom, dateTo) {
+  const now = new Date();
+  const y = now.getFullYear(), mo = now.getMonth();
+  const rx = /^\d{4}-\d{2}-\d{2}$/;
+  let start, end;
+  if (period === 'day') { start = end = today(); }
+  else if (period === 'week') { const s = startOfWeek(now); start = ymd(s); end = ymd(addDays(s, 6)); }
+  else if (period === 'year') { start = `${y}-01-01`; end = `${y}-12-31`; }
+  else if (period === 'all') {
+    const r = db.prepare('SELECT MIN(entry_date) AS a, MAX(entry_date) AS b FROM entries').get();
+    start = (r && r.a) || today(); end = (r && r.b) || today();
+  } else if (period === 'custom') {
+    const hasFrom = dateFrom && rx.test(dateFrom);
+    const hasTo = dateTo && rx.test(dateTo);
+    if (hasFrom && hasTo) { start = dateFrom; end = dateTo; }
+    else if (hasFrom) { start = end = dateFrom; }
+    else if (hasTo) { start = end = dateTo; }
+    else { start = `${y}-${pad(mo + 1)}-01`; end = ymd(new Date(y, mo + 1, 0)); }
+  } else { // month + default
+    start = `${y}-${pad(mo + 1)}-01`; end = ymd(new Date(y, mo + 1, 0));
   }
-  return db.prepare(
-    `SELECT u.name AS employee, u.role AS role,
-       (SELECT GROUP_CONCAT(t.name, ' | ') FROM team_members tm JOIN teams t ON t.id = tm.team_id WHERE tm.user_id = u.id) AS teams,
-       e.client, e.task, SUM(e.minutes) AS minutes, COUNT(*) AS entries
-     FROM entries e JOIN users u ON u.id = e.user_id
-     WHERE ${where} AND u.role != 'super_admin'
-     GROUP BY u.id, e.client, e.task
-     ORDER BY u.name ASC, minutes DESC`
-  ).all(...args);
+  if (end < start) { const t = start; start = end; end = t; }
+  const tday = today();
+  if (end > tday) end = tday; // never include dates that haven't happened yet
+  let capped = false;
+  const startD = parseYmd(start);
+  const spanDays = Math.round((parseYmd(end) - startD) / 86400000) + 1;
+  if (spanDays > MAX_GRID_DAYS) { end = ymd(addDays(startD, MAX_GRID_DAYS - 1)); capped = true; }
+  return { start, end, capped };
+}
+
+/** Split a range into month or week buckets, each with the range's dates that fall inside it. */
+export function bucketize(start, end, group) {
+  const startD = parseYmd(start), endD = parseYmd(end);
+  const buckets = [];
+  let capped = false;
+  const push = (label, s, e) => {
+    const dates = [];
+    for (let d = new Date(s); d <= e; d = addDays(d, 1)) dates.push(ymd(d));
+    if (!dates.length) return true;
+    if (buckets.length >= MAX_SHEETS) { capped = true; return false; }
+    buckets.push({ label, start: ymd(s), end: ymd(e), dates });
+    return true;
+  };
+  if (group === 'week') {
+    for (let cur = startOfWeek(startD); cur <= endD; cur = addDays(cur, 7)) {
+      const wStart = cur < startD ? startD : cur;
+      const wEndFull = addDays(cur, 6);
+      const wEnd = wEndFull > endD ? endD : wEndFull;
+      if (!push(`Wk ${ymd(cur)}`, wStart, wEnd)) break;
+    }
+  } else { // month
+    for (let cur = new Date(startD.getFullYear(), startD.getMonth(), 1); cur <= endD;
+         cur = new Date(cur.getFullYear(), cur.getMonth() + 1, 1)) {
+      const mEndFull = new Date(cur.getFullYear(), cur.getMonth() + 1, 0);
+      const mStart = cur < startD ? startD : cur;
+      const mEnd = mEndFull > endD ? endD : mEndFull;
+      if (!push(`${MONTHS_S[cur.getMonth()]} ${cur.getFullYear()}`, mStart, mEnd)) break;
+    }
+  }
+  return { buckets, capped };
+}
+
+/**
+ * Build the detailed timesheet workbook data, grouped employee -> date -> tasks and split
+ * into month/week sheets. Two queries total regardless of sheet count.
+ * EVERY in-scope employee appears (even with no entries), and EVERY date in the range
+ * appears per employee in order; a date with no task carries an empty `tasks` array (the
+ * renderer shows a "No entry" placeholder). super_admin always excluded; managers excluded
+ * unless includeManagers is true.
+ * Returns { range, capped, buckets: [{ label, dates, totalMinutes,
+ *   employees: [{ uid, employee, email, totalMinutes,
+ *     days: [{ date, totalMinutes, tasks: [{ client, task, minutes }] }] }] }] }
+ */
+export function detailData(period, userIds, includeManagers, dateFrom, dateTo, group) {
+  const range = gridDateRange(period, dateFrom, dateTo);
+  const { buckets, capped: bucketCapped } = bucketize(range.start, range.end, group);
+
+  const roles = includeManagers ? ['employee', 'lead', 'manager'] : ['employee', 'lead'];
+  let rWhere = `u.role != 'super_admin' AND u.role IN (${roles.map(() => '?').join(',')})`;
+  const rArgs = [...roles];
+  let ids = userIds;
+  if (ids) {
+    if (ids.length === 0) ids = [-1];
+    rWhere += ` AND u.id IN (${ids.map(() => '?').join(',')})`;
+    rArgs.push(...ids);
+  }
+  // Full roster — includes people with zero entries so they still appear in the sheet.
+  const roster = db.prepare(
+    `SELECT u.id AS uid, u.name AS employee, u.username AS email
+     FROM users u WHERE ${rWhere} ORDER BY u.name ASC, u.id ASC`
+  ).all(...rArgs);
+  const rosterIds = roster.map(r => r.uid);
+
+  // entries in range -> map "uid|date" -> [ {client, task, minutes} ] (chronological within a day)
+  const byKey = new Map();
+  if (rosterIds.length) {
+    const rows = db.prepare(
+      `SELECT e.user_id AS uid, e.entry_date AS date, e.client, e.task, e.minutes
+       FROM entries e
+       WHERE e.entry_date BETWEEN ? AND ? AND e.user_id IN (${rosterIds.map(() => '?').join(',')})
+       ORDER BY e.created_at ASC`
+    ).all(range.start, range.end, ...rosterIds);
+    for (const r of rows) {
+      const k = `${r.uid}|${r.date}`;
+      let arr = byKey.get(k); if (!arr) { arr = []; byKey.set(k, arr); }
+      arr.push({ client: r.client, task: r.task, minutes: r.minutes });
+    }
+  }
+
+  const outBuckets = buckets.map(b => {
+    let bucketTotal = 0;
+    const employees = roster.map(u => {
+      let empTotal = 0;
+      const days = b.dates.map(date => {
+        const tasks = byKey.get(`${u.uid}|${date}`) || [];
+        const dayTotal = tasks.reduce((a, x) => a + x.minutes, 0);
+        empTotal += dayTotal;
+        return { date, dow: parseYmd(date).getDay(), totalMinutes: dayTotal, tasks }; // dow: 0=Sun..6=Sat
+      });
+      bucketTotal += empTotal;
+      return { uid: u.uid, employee: u.employee, email: u.email, totalMinutes: empTotal, days };
+    });
+    return { label: b.label, dates: b.dates, totalMinutes: bucketTotal, employees };
+  });
+
+  return { range, capped: range.capped || bucketCapped, buckets: outBuckets };
 }

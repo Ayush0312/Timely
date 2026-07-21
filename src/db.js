@@ -82,6 +82,14 @@ if (!db.prepare('PRAGMA table_info(users)').all().some(c => c.name === 'designat
 if (!db.prepare('PRAGMA table_info(designations)').all().some(c => c.name === 'effective_role')) {
   db.exec("ALTER TABLE designations ADD COLUMN effective_role TEXT NOT NULL DEFAULT 'employee' CHECK(effective_role IN ('employee','lead','manager'))");
 }
+// migration: "assigned by" on entries (who assigned the task)
+if (!db.prepare('PRAGMA table_info(entries)').all().some(c => c.name === 'assigned_by')) {
+  db.exec('ALTER TABLE entries ADD COLUMN assigned_by TEXT');
+}
+// migration: client IP on audit log (records where each action came from)
+if (!db.prepare('PRAGMA table_info(audit_log)').all().some(c => c.name === 'ip')) {
+  db.exec('ALTER TABLE audit_log ADD COLUMN ip TEXT');
+}
 
 // Canonical mapping: designation name → effective access tier
 const DESIGNATION_ROLE_MAP = {
@@ -182,8 +190,8 @@ export function setRoleFeatures(next) {
 }
 
 /* ---- audit log ---- */
-export function logAudit(actor, action, detail = '') {
-  db.prepare('INSERT INTO audit_log (at, actor, action, detail) VALUES (?,?,?,?)').run(new Date().toISOString(), actor, action, detail);
+export function logAudit(actor, action, detail = '', ip = null) {
+  db.prepare('INSERT INTO audit_log (at, actor, action, detail, ip) VALUES (?,?,?,?,?)').run(new Date().toISOString(), actor, action, detail, ip || null);
 }
 export function recentAudit(limit = 40) {
   return db.prepare('SELECT * FROM audit_log ORDER BY id DESC LIMIT ?').all(limit);
@@ -194,14 +202,14 @@ export function auditActions() {
 export function searchAudit({ action, q, limit = 200, offset = 0 } = {}) {
   let sql = 'SELECT * FROM audit_log WHERE 1=1'; const args = [];
   if (action) { sql += ' AND action = ?'; args.push(action); }
-  if (q) { sql += ' AND (actor LIKE ? OR detail LIKE ?)'; args.push(`%${q}%`, `%${q}%`); }
+  if (q) { sql += ' AND (actor LIKE ? OR detail LIKE ? OR ip LIKE ?)'; args.push(`%${q}%`, `%${q}%`, `%${q}%`); }
   sql += ' ORDER BY id DESC LIMIT ? OFFSET ?'; args.push(limit, offset);
   return db.prepare(sql).all(...args);
 }
 export function countAudit({ action, q } = {}) {
   let sql = 'SELECT COUNT(*) AS c FROM audit_log WHERE 1=1'; const args = [];
   if (action) { sql += ' AND action = ?'; args.push(action); }
-  if (q) { sql += ' AND (actor LIKE ? OR detail LIKE ?)'; args.push(`%${q}%`, `%${q}%`); }
+  if (q) { sql += ' AND (actor LIKE ? OR detail LIKE ? OR ip LIKE ?)'; args.push(`%${q}%`, `%${q}%`, `%${q}%`); }
   return db.prepare(sql).get(...args).c;
 }
 
@@ -225,6 +233,43 @@ export function setPastDaysSetting(n) {
   const v = Math.max(0, Math.min(15, parseInt(n, 10) || 0));
   setSetting('allow_past_days', String(v));
   return v;
+}
+
+/* ---- "assigned by" setting: who assigned the task ----
+   mode: 'off' | 'optional' | 'required'. Targeting is by DESIGNATION (Intern, Analyst, …),
+   not the coarse access tier, so specific designations can be singled out. */
+function allDesignationIds() { return db.prepare('SELECT id FROM designations').all().map(r => r.id); }
+export function getAssignedByConfig() {
+  const raw = getSetting('assigned_by_mode', 'off');
+  const mode = ['off', 'optional', 'required'].includes(raw) ? raw : 'off';
+  const allIds = allDesignationIds();
+  const parse = key => {
+    let v; try { v = JSON.parse(getSetting(key, '') || 'null'); } catch { v = null; }
+    if (!Array.isArray(v)) return allIds.slice();                 // default (unset): all designations = everyone
+    return v.map(Number).filter(id => allIds.includes(id));
+  };
+  const designations = parse('assigned_by_designations');             // whose users SEE / fill the field
+  const sourceDesignations = parse('assigned_by_source_designations'); // which designations the assigner names come from
+  return {
+    mode,
+    designations, designationSet: new Set(designations),
+    sourceDesignations, sourceSet: new Set(sourceDesignations),
+  };
+}
+export function setAssignedByConfig(mode, designations, sourceDesignations) {
+  const m = ['off', 'optional', 'required'].includes(mode) ? mode : 'off';
+  const allIds = new Set(allDesignationIds());
+  const clean = v => [...new Set((Array.isArray(v) ? v : [v]).map(Number).filter(id => allIds.has(id)))];
+  const ds = clean(designations);
+  const src = clean(sourceDesignations);
+  setSetting('assigned_by_mode', m);
+  setSetting('assigned_by_designations', JSON.stringify(ds));
+  setSetting('assigned_by_source_designations', JSON.stringify(src));
+  return { mode: m, designations: ds, sourceDesignations: src };
+}
+/** Does the "assigned by" field apply to this user right now? (by their designation) */
+export function assignedByApplies(user, cfg = getAssignedByConfig()) {
+  return cfg.mode !== 'off' && user.designation_id != null && cfg.designationSet.has(user.designation_id);
 }
 
 /* ---- feedback (improvements & issues, for the developer) ---- */

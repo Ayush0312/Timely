@@ -202,12 +202,14 @@ export function shell({ user, active, title, subtitle, body, brand }) {
   if (gEl) {
     const name = gEl.dataset.greet;
     const clock = document.querySelector('[data-clock]');
+    const IST = 'Asia/Kolkata';
     const paint = () => {
-      const d = new Date(), h = d.getHours();
+      const d = new Date();
+      const h = parseInt(new Intl.DateTimeFormat('en-US', { hour: 'numeric', hour12: false, timeZone: IST }).format(d), 10) % 24;
       const part = h < 5 ? 'Working late' : h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : h < 21 ? 'Good evening' : 'Good night';
       gEl.textContent = part + ', ' + name;
-      if (clock) clock.textContent = d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })
-        + ' · ' + d.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' });
+      if (clock) clock.textContent = d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', timeZone: IST })
+        + ' · ' + d.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', timeZone: IST }) + ' IST';
     };
     paint(); setInterval(paint, 15000);
   }
@@ -223,6 +225,21 @@ export function shell({ user, active, title, subtitle, body, brand }) {
       r.readAsDataURL(f);
     });
   }
+  // Render every stored timestamp in India time (IST), regardless of the viewer's browser timezone.
+  document.querySelectorAll('.local-time').forEach(el => {
+    const dt = el.getAttribute('datetime');
+    if (dt) {
+      const d = new Date(dt);
+      if (!isNaN(d.getTime())) el.textContent = d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Kolkata' });
+    }
+  });
+  document.querySelectorAll('.local-datetime').forEach(el => {
+    const dt = el.getAttribute('datetime');
+    if (dt) {
+      const d = new Date(dt);
+      if (!isNaN(d.getTime())) el.textContent = d.toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Kolkata' });
+    }
+  });
 </script></body></html>`;
 }
 
@@ -365,26 +382,28 @@ function breakdownCard(rows, heading, icoName) {
   return `<div class="card"><div class="card-head"><h3>${icon(icoName)} ${esc(heading)}</h3></div>
     ${rows.length === 0 ? `<p class="muted">No time logged in this period.</p>` : `
     <div class="cbreak">${rows.map(b => `<div class="cbreak-row">
-      <div class="cbreak-name">${esc(b.label)}</div>
-      <div class="cbreak-track"><div class="cbreak-fill" style="width:${Math.round(b.minutes / max * 100)}%"></div></div>
-      <div class="cbreak-val">${formatDuration(b.minutes)}</div></div>`).join('')}</div>`}</div>`;
+      <div class="cbreak-head"><span class="cbreak-name" title="${esc(b.label)}">${esc(b.label)}</span><span class="cbreak-val">${formatDuration(b.minutes)}</span></div>
+      <div class="cbreak-track"><div class="cbreak-fill" style="width:${Math.round(b.minutes / max * 100)}%"></div></div></div>`).join('')}</div>`}</div>`;
 }
 
-function entriesTable(entries, { showDate = false, showActions = false, highlightFirst = false, adminDelete = false, adminUserId = null, period = 'month' } = {}) {
+function entriesTable(entries, { showDate = false, showActions = false, highlightFirst = false, adminDelete = false, adminUserId = null, period = 'month', showAssignedBy = null } = {}) {
   if (entries.length === 0) return `<p class="muted">No entries in this period.</p>`;
+  // show the "Assigned by" column when any entry carries an assigner (or when explicitly forced)
+  const asg = showAssignedBy != null ? showAssignedBy : entries.some(e => e.assigned_by);
   return `<table><thead><tr>
-    ${showDate ? '<th>Date</th>' : ''}<th>Client</th><th>Task</th><th>Logged at</th><th class="right">Duration</th>${showActions || adminDelete ? '<th></th>' : ''}</tr></thead>
+    ${showDate ? '<th>Date</th>' : ''}<th>Client</th><th>Task</th>${asg ? '<th>Assigned by</th>' : ''}<th>Logged at</th><th class="right">Duration</th>${showActions || adminDelete ? '<th></th>' : ''}</tr></thead>
     <tbody>${entries.map((e, i) => `<tr${highlightFirst && i === 0 ? ' class="row-new"' : ''}>
       ${showDate ? `<td class="muted mono">${esc(e.entry_date)}</td>` : ''}
       <td><span class="tag">${esc(e.client)}</span></td><td>${esc(e.task)}</td>
-      <td class="muted mono">${esc(entryTime(e.created_at))}</td>
+      ${asg ? `<td>${e.assigned_by ? esc(e.assigned_by) : '<span class="muted">—</span>'}</td>` : ''}
+      <td class="muted mono"><time class="local-time" datetime="${esc(e.created_at)}">${esc(entryTime(e.created_at))}</time></td>
       <td class="right mono">${formatDuration(e.minutes)}</td>
       ${showActions ? `<td class="right"><form method="post" action="/entries/${e.id}/delete"><button class="link-btn">Remove</button></form></td>` : ''}
       ${adminDelete ? `<td class="right"><form method="post" action="/admin/users/${adminUserId}/entries/${e.id}/delete?period=${period}" onsubmit="return confirm('Delete this entry?')"><button class="link-btn danger-link">Delete</button></form></td>` : ''}
     </tr>`).join('')}</tbody></table>`;
 }
 
-function logWorkCard(clients, { allowPastDays = 0, todayStr = '' } = {}) {
+function logWorkCard(clients, { allowPastDays = 0, todayStr = '', assignedBy = { applies: false } } = {}) {
   // Compute min date for the date picker
   let minDate = todayStr;
   if (allowPastDays > 0 && todayStr) {
@@ -395,12 +414,18 @@ function logWorkCard(clients, { allowPastDays = 0, todayStr = '' } = {}) {
   const dateField = allowPastDays > 0
     ? `<div class="fld"><label>Date</label><input type="date" name="entry_date" value="${esc(todayStr)}" min="${esc(minDate)}" max="${esc(todayStr)}" required></div>`
     : `<input type="hidden" name="entry_date" value="${esc(todayStr)}">`;
+  const asgField = assignedBy.applies
+    ? `<div class="fld"><label>Assigned by${assignedBy.required ? '' : ' <span class="muted" style="font-weight:400">(optional)</span>'}</label>
+        <input type="text" name="assigned_by" list="assignerlist" placeholder="Who assigned this?" ${assignedBy.required ? 'required' : ''} maxlength="120">
+        <datalist id="assignerlist">${(assignedBy.suggestions || []).map(s => `<option value="${esc(s)}">`).join('')}</datalist></div>`
+    : '';
   return `<div class="card entry-card" data-dur-form>
     <div class="card-head"><h3>${icon('briefcase')} Log work</h3>${allowPastDays > 0 ? `<span class="pill">Past ${allowPastDays} days allowed</span>` : ''}</div>
     <form method="post" action="/entries" class="entry-form">
       <div class="fld"><label>Client</label><input type="text" name="client" list="clientlist" placeholder="e.g. Acme Corp" required>
         <datalist id="clientlist">${clients.map(c => `<option value="${esc(c)}">`).join('')}</datalist></div>
       <div class="fld grow"><label>Task</label><input type="text" name="task" placeholder="What did you work on?" required></div>
+      ${asgField}
       ${dateField}
       <div class="fld"><label>Duration</label>
         <div class="dur-picker" data-dur-picker>
@@ -445,7 +470,7 @@ function sparkSvg(spark) {
     <defs><linearGradient id="sparkg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#a5b4fc"/><stop offset="1" stop-color="#818cf8"/></linearGradient></defs>${out}</svg>`;
 }
 
-export function dashboardBody({ firstName, greet, dateStr, stats, spark, todayEntries, clients, added, allowPastDays, todayStr }) {
+export function dashboardBody({ firstName, greet, dateStr, stats, spark, todayEntries, clients, added, allowPastDays, todayStr, assignedBy }) {
   return `
   ${added ? `<div class="toast" data-toast>${icon('check')}<span>Task added</span></div>` : ''}
   <section class="hero">
@@ -465,7 +490,7 @@ export function dashboardBody({ firstName, greet, dateStr, stats, spark, todayEn
     </div>
   </section>
 
-  ${logWorkCard(clients, { allowPastDays: allowPastDays || 0, todayStr: todayStr || '' })}
+  ${logWorkCard(clients, { allowPastDays: allowPastDays || 0, todayStr: todayStr || '', assignedBy: assignedBy || { applies: false } })}
 
   <div class="card"><div class="card-head"><h3>Today's tasks</h3><span class="pill">${formatDuration(stats.todayMinutes)}</span></div>
     ${entriesTable(todayEntries, { showActions: true, highlightFirst: added })}</div>
@@ -561,7 +586,7 @@ export function userDetailBody({ target, teams, stats, clientRows, taskRows, ent
   const desigLabel = target.designation_name || ROLE_LABEL[target.role];
   return `
   <a class="back" href="${backHref}">${icon('back')} Back</a>
-  ${deleted ? `<div class="flash success sent-flash">${icon('check')} Entry deleted.</div>` : ''}
+  ${deleted ? `<div class="flash success sent-flash">${icon('check')} ${deleted === 'all' ? 'All entries deleted.' : 'Entry deleted.'}</div>` : ''}
   <div class="card detail-head">
     <div class="avatar lg">${esc(initials(target.name))}</div>
     <div><div class="detail-name">${esc(target.name)}</div>
@@ -668,38 +693,122 @@ export function organizationBody({ data, view, years, repY, repM, weekOptions, s
 }
 
 /* ================= export ================= */
-export function exportBody({ teams, employees, preview, period, dateFrom, dateTo, teamId, employeeId, isLead }) {
+function exportXlsxPreview(detail) {
+  if (!detail || !detail.buckets || detail.buckets.length === 0) {
+    return `<div class="card"><div class="card-head"><h3>Preview</h3></div><p class="muted">No data for the current selection.</p></div>`;
+  }
+  const cls = (...p) => { const c = p.filter(Boolean).join(' '); return c ? ` class="${c}"` : ''; };
+  const names = detail.buckets.map(b => b.label);
+  const shown = names.slice(0, 12).map(esc).join(', ') + (names.length > 12 ? ', …' : '');
+  const b = detail.buckets.find(x => x.employees.some(e => e.totalMinutes > 0)) || detail.buckets[0];
+  const rowsOf = emp => emp.days.reduce((a, d) => a + Math.max(1, d.tasks.length), 0);
+  const totalRows = b.employees.reduce((a, e) => a + rowsOf(e), 0);
+  const CAP = 200;
+  const shownEmps = []; let acc = 0;
+  for (const emp of b.employees) { shownEmps.push(emp); acc += rowsOf(emp); if (acc >= CAP) break; } // whole employees only (keeps rowspans valid)
+
+  const trs = [];
+  for (const emp of shownEmps) {
+    const er = rowsOf(emp);
+    let firstEmp = true;
+    for (const day of emp.days) {
+      const wknd = (day.dow === 0 || day.dow === 6) ? 'sat' : '';
+      const dateCell = `${esc(day.date)}${wknd ? ` <span class="sat-badge">${day.dow === 6 ? 'Sat' : 'Sun'}</span>` : ''}`;
+      const list = day.tasks.length ? day.tasks : [null];
+      let firstDay = true;
+      for (const t of list) {
+        trs.push('<tr>'
+          + (firstEmp ? `<td rowspan="${er}"><b>${esc(emp.employee)}</b></td><td class="muted" rowspan="${er}">${esc(emp.email || '—')}</td>` : '')
+          + (firstDay ? `<td${cls('mono', wknd)} rowspan="${Math.max(1, day.tasks.length)}">${dateCell}</td>` : '')
+          + (t ? `<td${cls(wknd)}><span class="tag">${esc(t.client)}</span></td><td${cls(wknd)}>${esc(t.task)}</td><td${cls('right', 'mono', wknd)}>${formatDuration(t.minutes)}</td>`
+               : `<td${cls('muted', wknd)}>—</td><td${cls('muted', wknd)}><i>No entry</i></td><td${cls('right', 'muted', wknd)}>—</td>`)
+          + '</tr>');
+        firstEmp = false; firstDay = false;
+      }
+    }
+  }
+  const note = acc < totalRows
+    ? `<p class="muted" style="margin:12px 4px 0; font-size:12px">Showing the first ${shownEmps.length} of ${b.employees.length} employees (${acc} of ${totalRows} rows) in this tab — the download has everyone.</p>`
+    : '';
+  return `<div class="card"><div class="card-head"><h3>Preview</h3><span class="pill">${detail.buckets.length} ${detail.buckets.length === 1 ? 'sheet' : 'sheets'}</span></div>
+    <p class="muted" style="margin-top:0">Tabs: <b>${shown}</b>.${detail.capped ? ' <b>Truncated</b> to the size limit — narrow the range.' : ''} Every employee and every date up to today appears; a day with no work shows <b>No entry</b>, and weekends (<span class="sat-badge">Sat</span>/<span class="sat-badge">Sun</span>) are highlighted. Showing <b>${esc(b.label)}</b>.</p>
+    <div class="table-scroll"><table class="xp-table"><thead><tr><th>Employee</th><th>Email</th><th>Date</th><th>Client</th><th>Task</th><th class="right">Time taken</th></tr></thead>
+    <tbody>${trs.join('')}<tr><td colspan="5"><b>Total — ${esc(b.label)}</b></td><td class="right mono"><b>${formatDuration(b.totalMinutes)}</b></td></tr></tbody></table></div>
+    ${note}
+  </div>`;
+}
+
+export function exportBody({ teams, employees, detail, period, dateFrom, dateTo, teamId, employeeId, isLead, group = 'month', includeManagers = false }) {
   const periods = [['day', 'Today'], ['week', 'This week'], ['month', 'This month'], ['year', 'This year'], ['all', 'All time'], ['custom', 'Custom range']];
   const sel = (a, b) => String(a) === String(b) ? 'selected' : '';
+  const pLabel = (periods.find(p => p[0] === period) || ['', 'This month'])[1];
+  const whoLabel = employeeId ? (employees.find(e => e.id === employeeId)?.name || 'employee')
+    : (teamId ? (teams.find(t => t.id === teamId)?.name || 'team') : 'everyone in scope');
+  const summary = `${pLabel} · ${group === 'week' ? 'weekly' : 'monthly'} sheets · ${whoLabel} · ${includeManagers ? 'incl.' : 'excl.'} managers`;
   return `
-  <div class="card"><div class="card-head"><h3>${icon('download')} Export timesheet data</h3></div>
-    <p class="muted" style="margin-top:0">Detailed CSV — total duration per task, grouped by employee. Opens in Excel / Google Sheets.</p>
-    <form method="get" action="/export.csv" class="entry-form">
-      <div class="fld"><label>Period</label><select name="period" class="sel" onchange="document.getElementById('custom-dates').style.display=this.value==='custom'?'flex':'none'">${periods.map(([p, l]) => `<option value="${p}" ${sel(period, p)}>${l}</option>`).join('')}</select></div>
-      <div id="custom-dates" style="display: ${period === 'custom' ? 'flex' : 'none'}; gap: 12px;">
-        <div class="fld"><label>From</label><input type="date" name="date_from" ${dateFrom ? `value="${esc(dateFrom)}"` : ''}></div>
-        <div class="fld"><label>To</label><input type="date" name="date_to" ${dateTo ? `value="${esc(dateTo)}"` : ''}></div>
+  <div class="card xp-card">
+    <div class="card-head"><h3>${icon('download')} Export timesheet</h3><span class="pill">Excel .xlsx</span></div>
+    <p class="muted" style="margin:0 0 20px">A workbook split into a sheet per month (or week). Every employee and every date up to today is listed in order — each day's <b>client, task and time taken</b> grouped under it, <b>No entry</b> where nothing was logged, and weekends highlighted.</p>
+    <form method="get" action="/export.xlsx" id="xp-form" class="xp-form">
+      <div class="xp-field">
+        <span class="xp-lbl">${icon('calendar')} Period</span>
+        <select name="period" class="sel">${periods.map(([p, l]) => `<option value="${p}" ${sel(period, p)}>${l}</option>`).join('')}</select>
+        <span class="xp-hint">Dates that haven't happened yet are never included.</span>
       </div>
-      <div class="fld"><label>Team</label><select name="team" class="sel"><option value="">${isLead ? 'All my teams' : 'All teams'}</option>${teams.map(t => `<option value="${t.id}" ${sel(teamId, t.id)}>${esc(t.name)}</option>`).join('')}</select></div>
-      <div class="fld grow"><label>Employee</label><select name="employee" class="sel"><option value="">Everyone in scope</option>${employees.map(e => `<option value="${e.id}" ${sel(employeeId, e.id)}>${esc(e.name)}</option>`).join('')}</select></div>
-      <button type="submit" class="btn-primary btn-dl"><span class="dl-ic">${icon('download')}</span><span>Download CSV</span></button>
+      <div class="xp-field" id="custom-dates"${period === 'custom' ? '' : ' style="display:none"'}>
+        <span class="xp-lbl">${icon('calendar')} Custom range</span>
+        <div class="xp-dates"><input type="date" name="date_from" ${dateFrom ? `value="${esc(dateFrom)}"` : ''}><span class="xp-dash">→</span><input type="date" name="date_to" ${dateTo ? `value="${esc(dateTo)}"` : ''}></div>
+        <span class="xp-hint">Used only when Period is “Custom range”.</span>
+      </div>
+      <div class="xp-field">
+        <span class="xp-lbl">${icon('list')} Sheet per</span>
+        <div class="xp-seg">
+          <input type="radio" name="group" id="grp-month" value="month" ${group !== 'week' ? 'checked' : ''}><label for="grp-month">Month</label>
+          <input type="radio" name="group" id="grp-week" value="week" ${group === 'week' ? 'checked' : ''}><label for="grp-week">Week</label>
+        </div>
+        <span class="xp-hint">Each month or week becomes its own tab.</span>
+      </div>
+      <div class="xp-field">
+        <span class="xp-lbl">${icon('users')} Team</span>
+        <select name="team" class="sel"><option value="">${isLead ? 'All my teams' : 'All teams'}</option>${teams.map(t => `<option value="${t.id}" ${sel(teamId, t.id)}>${esc(t.name)}</option>`).join('')}</select>
+      </div>
+      <div class="xp-field">
+        <span class="xp-lbl">${icon('idcard')} Employee</span>
+        <select name="employee" class="sel"><option value="">Everyone in scope</option>${employees.map(e => `<option value="${e.id}" ${sel(employeeId, e.id)}>${esc(e.name)}</option>`).join('')}</select>
+        <span class="xp-hint">Leave as “Everyone” for the whole team.</span>
+      </div>
+      <div class="xp-field">
+        <span class="xp-lbl">${icon('briefcase')} Managers</span>
+        <label class="xp-switch"><input type="checkbox" name="include_managers" value="1" ${includeManagers ? 'checked' : ''}><span class="xp-slider"></span><span>Include managers</span></label>
+        <span class="xp-hint">Super admins are never included.</span>
+      </div>
+      <div class="xp-foot">
+        <div class="xp-sum">${icon('check')}<span id="xp-summary">${esc(summary)}</span></div>
+        <button type="submit" class="btn-primary btn-dl"><span class="dl-ic">${icon('download')}</span><span>Download Excel</span></button>
+      </div>
     </form>
-    <p class="muted" style="margin:12px 0 0; font-size:12px">Tip: pick a single <b>Employee</b> for one person, or a <b>Team</b> for the whole team.</p>
   </div>
-  <div class="card"><div class="card-head"><h3>Preview — full list</h3><span class="pill">${preview.length} ${preview.length === 1 ? 'row' : 'rows'}</span></div>
-    ${preview.length === 0 ? `<p class="muted">No data for the current filter.</p>` : `
-    <div class="table-scroll"><table><thead><tr><th>Employee</th><th>Role</th><th>Team(s)</th><th>Client</th><th>Task</th><th class="right">Total</th></tr></thead>
-    <tbody>${preview.map(r => `<tr>
-      <td>${esc(r.employee)}</td><td><span class="tag">${ROLE_LABEL[r.role] || esc(r.role)}</span></td>
-      <td class="muted">${esc(r.teams || '—')}</td>
-      <td><span class="tag">${esc(r.client)}</span></td><td>${esc(r.task)}</td>
-      <td class="right mono">${formatDuration(r.minutes)}</td></tr>`).join('')}</tbody></table></div>`}
-  </div>`;
+  ${exportXlsxPreview(detail)}
+  <script>
+  (function(){
+    var f=document.getElementById('xp-form'); if(!f) return;
+    var cd=document.getElementById('custom-dates'), s=document.getElementById('xp-summary');
+    var P={day:'Today',week:'This week',month:'This month',year:'This year',all:'All time',custom:'Custom range'};
+    function u(){
+      if(cd) cd.style.display = (f.period.value==='custom') ? '' : 'none';
+      var grp=(f.group.value==='week')?'weekly':'monthly';
+      var who=f.employee.value?f.employee.options[f.employee.selectedIndex].text:(f.team.value?f.team.options[f.team.selectedIndex].text:'everyone in scope');
+      var mgr=f.include_managers.checked?'incl.':'excl.';
+      if(s) s.textContent=(P[f.period.value]||'')+' · '+grp+' sheets · '+who+' · '+mgr+' managers';
+    }
+    f.addEventListener('change', u); u();
+  })();
+  </script>`;
 }
 
 /* ================= manage ================= */
 function auditWhen(iso) {
-  try { return new Date(iso).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }); }
+  try { return new Date(iso).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Kolkata' }); }
   catch { return iso; }
 }
 function brandingCard(brand) {
@@ -723,12 +832,13 @@ function brandingCard(brand) {
 }
 function auditTable(audit) {
   return audit.length === 0 ? `<p class="muted">No activity recorded yet.</p>` : `
-    <table><thead><tr><th>When</th><th>Who</th><th>Action</th><th>Detail</th></tr></thead>
+    <table><thead><tr><th>When</th><th>Who</th><th>Action</th><th>Detail</th><th>IP</th></tr></thead>
     <tbody>${audit.map(a => `<tr>
-      <td class="muted mono">${esc(auditWhen(a.at))}</td>
+      <td class="muted mono"><time class="local-datetime" datetime="${esc(a.at)}">${esc(auditWhen(a.at))}</time></td>
       <td>${esc(a.actor || 'system')}</td>
       <td><span class="tag">${esc(a.action)}</span></td>
-      <td class="muted">${esc(a.detail || '')}</td></tr>`).join('')}</tbody></table>`;
+      <td class="muted">${esc(a.detail || '')}</td>
+      <td class="muted mono">${a.ip ? esc(a.ip) : '—'}</td></tr>`).join('')}</tbody></table>`;
 }
 
 export function logsBody({ audit, actions, action, q, page, totalPages, total }) {
@@ -830,7 +940,7 @@ export function feedbackBody({ sent, isSuper, feedback }) {
     ${feedback.length === 0 ? '<p class="muted">Nothing yet.</p>' : `
     <div class="table-scroll"><table><thead><tr><th>When</th><th>Who</th><th>Category</th><th>Message</th></tr></thead>
     <tbody>${feedback.map(f => `<tr>
-      <td class="muted mono">${esc(auditWhen(f.at))}</td><td>${esc(f.name || '—')}</td>
+      <td class="muted mono"><time class="local-datetime" datetime="${esc(f.at)}">${esc(auditWhen(f.at))}</time></td><td>${esc(f.name || '—')}</td>
       <td>${catTag(f.category)}</td><td>${esc(f.message)}</td></tr>`).join('')}</tbody></table></div>`}
   </div>` : ''}
   <p class="muted dev-credit">Developed by <b>Ayush Singh</b> · ayush.s1@riskberg.com</p>`;
@@ -854,7 +964,7 @@ function permissionsCard({ roleFeatures, features, allRoles }) {
   </div>`;
 }
 
-export function adminBody({ users, teams, roles, brand, canBrand, stats, roleFeatures, features, allRoles, designations, isSuperAdmin, pastDays }) {
+export function adminBody({ users, teams, roles, brand, canBrand, stats, roleFeatures, features, allRoles, designations, isSuperAdmin, pastDays, assignedByCfg }) {
   const teamChecks = (checked = []) => teams.map(t =>
     `<label class="chk"><input type="checkbox" name="team_ids" value="${t.id}" ${checked.includes(t.id) ? 'checked' : ''}> ${esc(t.name)}</label>`).join('');
   const ACCESS_LABEL = { employee: 'Minimum', lead: 'Lead', manager: 'Manager' };
@@ -893,6 +1003,7 @@ export function adminBody({ users, teams, roles, brand, canBrand, stats, roleFea
   </div>
   ${isSuperAdmin ? designationsCard(designations) : ''}
   ${isSuperAdmin ? pastDaysCard(pastDays) : ''}
+  ${isSuperAdmin ? assignedByCard(assignedByCfg, designations) : ''}
   <div class="card"><div class="card-head"><h3>All users</h3><span class="pill">${users.length}</span></div>
     <table><thead><tr><th>Name</th><th>Username</th><th>Designation</th><th>Access</th><th>Teams</th><th></th></tr></thead>
     <tbody>${users.map(u => `<tr>
@@ -921,6 +1032,36 @@ export function adminBody({ users, teams, roles, brand, canBrand, stats, roleFea
           </form></details>
         <form method="post" action="/admin/users/${u.id}/delete" onsubmit="return confirm('Delete user?')"><button class="link-btn">Delete</button></form></td>
     </tr>`).join('')}</tbody></table></div>`;
+}
+
+function assignedByCard(cfg, designations) {
+  cfg = cfg || { mode: 'off', designations: [], designationSet: new Set(), sourceDesignations: [], sourceSet: new Set() };
+  designations = designations || [];
+  const has = id => (cfg.designationSet ? cfg.designationSet.has(id) : (cfg.designations || []).includes(id));
+  const hasSrc = id => (cfg.sourceSet ? cfg.sourceSet.has(id) : (cfg.sourceDesignations || []).includes(id));
+  const modeOpt = (v, l) => `<option value="${v}" ${cfg.mode === v ? 'selected' : ''}>${l}</option>`;
+  const nameById = new Map(designations.map(d => [d.id, d.name]));
+  const namesOf = ids => (ids || []).map(id => nameById.get(id)).filter(Boolean).join(', ');
+  const summary = cfg.mode === 'off' ? 'Off'
+    : `${cfg.mode === 'required' ? 'Mandatory' : 'Optional'} for ${namesOf(cfg.designations) || 'no one'} · assigners from ${namesOf(cfg.sourceDesignations) || 'no one'}`;
+  const boxes = (name, checkedFn) => designations.length === 0
+    ? `<p class="muted" style="margin:4px 0 0; font-size:12px">No designations defined yet.</p>`
+    : `<div class="chk-grid">${designations.map(d => `<label class="chk"><input type="checkbox" name="${name}" value="${d.id}" ${checkedFn(d.id) ? 'checked' : ''}> ${esc(d.name)}</label>`).join('')}</div>`;
+  return `<div class="card"><div class="card-head"><h3>${icon('users')} Task assignment</h3></div>
+    <p class="muted" style="margin-top:0">Let users record <b>who assigned</b> each task on the Log work form. Choose whether it is off, optional or mandatory, which <b>designations</b> see the field, and which designations the <b>assigner names</b> are drawn from.</p>
+    <form method="post" action="/admin/settings/assigned-by" class="stack">
+      <div class="fld"><label>Mode</label>
+        <select name="mode" class="sel">${modeOpt('off', 'Off — hide the field')}${modeOpt('optional', 'Optional — users may fill it')}${modeOpt('required', 'Mandatory — users must fill it')}</select></div>
+      <div><label>Applies to designations</label>
+        ${boxes('designations', has)}
+        <p class="muted" style="margin:6px 0 0; font-size:12px">Which users see and fill in the field — e.g. tick only <b>Intern</b>.</p></div>
+      <div><label>Assigners come from</label>
+        ${boxes('source_designations', hasSrc)}
+        <p class="muted" style="margin:6px 0 0; font-size:12px">The “Assigned by” suggestions list only people with these designations.</p></div>
+      <button type="submit" class="btn-primary">Save</button>
+    </form>
+    <p class="muted" style="margin:10px 0 0; font-size:12px">Current: <b>${esc(summary)}</b>.</p>
+  </div>`;
 }
 
 function pastDaysCard(pastDays) {
